@@ -31,10 +31,19 @@ int main() {
         cout << "skip " << skip << "  read " << toRead << "  " << ms << " ms\n";
     }
 
-    // Step 5b check: only Dog>Park>Rain should be marked
-    cout << "\nStep 5b check\n";
-    Notebook demo;
-    demo.insert({"Dog", "Park", "Rain"});
-    demo.insert({"Dog", "Park", "Snow"});
-    demo.print();
+    // Step 5c check: a notebook with only 4 entries. Expected: 0 2 0 2 1
+    cout << "\nStep 5c check (K = 4)\n";
+    Notebook demo(4);
+    vector<vector<string>> test = {
+        {"Dog", "Park", "Rain"},
+        {"Dog", "Park", "Snow"},
+        {"Cat", "Park"},
+        {"Dog", "Park", "Rain"},
+        {"Cat", "Park"},
+    };
+    for (const auto& story : test) {
+        cout << demo.matchPrefix(story) << " ";
+        demo.insert(story);
+    }
+    cout << "\n";
 }

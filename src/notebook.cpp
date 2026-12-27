@@ -20,6 +20,13 @@ void Notebook::insert(const vector<string>& pages) {
         if (seen.count(h)) {
             seen[h].lastUsed = storyNo;                 // already known: used now
         } else {
+            if (seen.size() >= maxEntries) {            // full: make space first
+                ull victim = findVictim();
+                if (victim == 0) return;                // nothing can go: stop saving
+                ull up = seen[victim].parent;
+                if (up != 0) seen[up].children--;       // its parent loses a child
+                seen.erase(victim);
+            }
             seen[h] = {parent, 0, storyNo};             // new entry, no children yet
             if (parent != 0) seen[parent].children++;   // parent gets one more child
         }
