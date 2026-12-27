@@ -33,8 +33,8 @@ int main() {
 
     // Step 5a check: Dog>Park should have 2 children
     cout << "\nStep 5a check\n";
-    Notebook small;
-    small.insert({"Dog", "Park", "Rain"});
-    small.insert({"Dog", "Park", "Snow"});
-    small.print();
+    Notebook demo;
+    demo.insert({"Dog", "Park", "Rain"});
+    demo.insert({"Dog", "Park", "Snow"});
+    demo.print();
 }
