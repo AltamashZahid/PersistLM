@@ -10,6 +10,8 @@ public:
 
     void insert(const std::vector<std::string>& pages);
     int matchPrefix(const std::vector<std::string>& pages) const;
+    int acquire(const std::vector<std::string>& pages);            // STEP 8: match + pin, returns skip
+    int release(const std::vector<std::string>& pages, int skip);  // STEP 8: unpin, returns missing
     void print() const;
     size_t size() const;  // STEP 7: how many entries
 
@@ -18,6 +20,7 @@ private:
         unsigned long long parent;  // the entry before it (0 = none)
         int children;               // how many entries continue from it
         int lastUsed;               // story number that last used it
+        int refs;                   // STEP 8: workers using it now (> 0 = never evict)
     };
     std::unordered_map<unsigned long long, Entry> seen;
     int storyNo = 0;

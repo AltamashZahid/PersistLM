@@ -28,7 +28,7 @@ void Notebook::insert(const vector<string>& pages) {
                 if (up != 0) seen[up].children--;       // its parent loses a child
                 seen.erase(victim);
             }
-            seen[h] = {parent, 0, storyNo};             // new entry, no children yet
+            seen[h] = {parent, 0, storyNo, 0};          // new entry, no children, no users (STEP 8)
             if (parent != 0) seen[parent].children++;   // parent gets one more child
         }
     }
@@ -46,6 +46,36 @@ int Notebook::matchPrefix(const vector<string>& pages) const {
     return skip;
 }
 
+// STEP 8: like matchPrefix, but pins every matched entry (refs++).
+// Match and pin happen under ONE lock, so nothing can be evicted in between.
+int Notebook::acquire(const vector<string>& pages) {
+    lock_guard<mutex> lock(mtx);
+    ull h = 0;
+    int skip = 0;
+    for (const string& page : pages) {
+        h = addPage(h, page);
+        auto it = seen.find(h);
+        if (it == seen.end()) break;  // first new page: stop
+        it->second.refs++;            // bookmark: "I'm using this"
+        skip++;
+    }
+    return skip;
+}
+
+// STEP 8: unpin the first `skip` entries. Returns how many were missing (should be 0).
+int Notebook::release(const vector<string>& pages, int skip) {
+    lock_guard<mutex> lock(mtx);
+    ull h = 0;
+    int missing = 0;
+    for (int i = 0; i < skip; i++) {
+        h = addPage(h, pages[i]);
+        auto it = seen.find(h);
+        if (it == seen.end()) missing++;  // evicted while in use: the bug step 8 prevents
+        else it->second.refs--;
+    }
+    return missing;
+}
+
 // Oldest leaf that is not part of the current story.
 ull Notebook::findVictim() const {
     ull best = 0;
@@ -53,6 +83,7 @@ ull Notebook::findVictim() const {
     for (const auto& p : seen) {
         const Entry& e = p.second;
         if (e.children != 0) continue;         // something depends on it
+        if (e.refs > 0) continue;              // STEP 8: a worker is using it
         if (e.lastUsed == storyNo) continue;   // we are using it now
         if (e.lastUsed < oldest) {             // older than the best so far
             oldest = e.lastUsed;

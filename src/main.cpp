@@ -18,7 +18,7 @@ struct Request {
 };
 
 int main() {
-    Notebook nb;
+    Notebook nb(5);             // STEP 8: small, so workers evict while others are working
     vector<vector<string>> stories = {
         {"Dog", "Park", "Rain"},
         {"Dog", "Park", "Snow"},
@@ -34,6 +34,7 @@ int main() {
     bool closed = false;        // main says "no more requests"
     int finished = 0;           // STEP 7: now shared, guarded by outM
     mutex outM;                 // STEP 7: guards finished and cout
+    int lost = 0;               // STEP 8: entries evicted while in use (expect 0), guarded by outM
 
     // STEP 7: same loop, now a lambda so 4 threads can run it. nb locks itself.
     auto work = [&] {
@@ -47,13 +48,15 @@ int main() {
                 q.pop();
             }                                         // lock released here, before the slow part
 
-            int skip = nb.matchPrefix(r.pages);
+            int skip = nb.acquire(r.pages);           // STEP 8: match + hold
             int toRead = (int)r.pages.size() - skip;
             readPages(toRead);
             nb.insert(r.pages);
+            int missing = nb.release(r.pages, skip);  // STEP 8: let go
             {
                 lock_guard<mutex> lock(outM);         // STEP 7
                 finished++;
+                lost += missing;                      // STEP 8
                 cout << "req " << r.id << "  skip " << skip << "  read " << toRead << "\n";
             }
         }
@@ -79,10 +82,8 @@ int main() {
     for (auto& w : workers) w.join();                 // STEP 7: wait for all 4
     auto ms = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
     cout << "finished " << finished << "/20  in " << ms << " ms\n";
-    cout << "entries " << nb.size() << "  (expect 8)\n";            // STEP 7
-    cout << "after: ";
-    for (const auto& s : stories) cout << nb.matchPrefix(s) << " "; // expect 3 3 3 2 4
-    cout << "\n";
+    cout << "entries " << nb.size() << "  (expect <= 5)\n";         // STEP 8: K = 5 now
+    cout << "lost " << lost << "  (expect 0)\n";                    // STEP 8
 
     // Step 5c check: a notebook with only 4 entries. Expected: 0 2 0 2 1
     cout << "\nStep 5c check (K = 4)\n";
@@ -99,4 +100,19 @@ int main() {
         demo.insert(story);
     }
     cout << "\n";
+
+    // STEP 8 check: a held entry is never evicted. Expected: 3 0 1 2
+    cout << "\nStep 8 check (K = 3)\n";
+    Notebook pin(3);
+    vector<string> dpr = {"Dog", "Park", "Rain"};
+    vector<string> cat = {"Cat"};
+    pin.insert(dpr);                                  // full: Dog, Dog>Park, Dog>Park>Rain
+    cout << pin.acquire(dpr) << " ";                  // 3: hold all three
+    pin.insert(cat);                                  // only leaf is held: Cat not saved
+    cout << pin.matchPrefix(cat) << " ";              // 0
+    int miss = pin.release(dpr, 3);                   // let go (should find all 3)
+    pin.insert(cat);                                  // now Dog>Park>Rain can go
+    cout << pin.matchPrefix(cat) << " ";              // 1
+    cout << pin.matchPrefix(dpr) << "\n";             // 2
+    cout << "missing " << miss << "  (expect 0)\n";
 }
