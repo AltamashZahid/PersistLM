@@ -18,7 +18,7 @@ struct Request {
 };
 
 int main() {
-    Notebook nb(5);             // STEP 8: small, so workers evict while others are working
+    Notebook nb;                // STEP 9: no limit, so the answer is exactly 8 unique pages
     vector<vector<string>> stories = {
         {"Dog", "Park", "Rain"},
         {"Dog", "Park", "Snow"},
@@ -35,6 +35,7 @@ int main() {
     int finished = 0;           // STEP 7: now shared, guarded by outM
     mutex outM;                 // STEP 7: guards finished and cout
     int lost = 0;               // STEP 8: entries evicted while in use (expect 0), guarded by outM
+    int computed = 0;           // STEP 9: pages actually read by anyone (expect 8), guarded by outM
 
     // STEP 7: same loop, now a lambda so 4 threads can run it. nb locks itself.
     auto work = [&] {
@@ -48,15 +49,28 @@ int main() {
                 q.pop();
             }                                         // lock released here, before the slow part
 
-            int skip = nb.acquire(r.pages);           // STEP 8: match + hold
-            int toRead = (int)r.pages.size() - skip;
-            readPages(toRead);
-            nb.insert(r.pages);
-            int missing = nb.release(r.pages, skip);  // STEP 8: let go
+            // STEP 9: page by page. Use it, compute it myself, or wait for whoever is computing it.
+            int n = (int)r.pages.size();
+            int skip = 0, toRead = 0, held = 0;
+            for (int i = 0; i < n; i++) {
+                Notebook::Claim c = nb.claimOrWait(r.pages, i);
+                if (c == Notebook::NOSPACE) {         // full, nothing evictable: rest is unsaved
+                    readPages(n - i);
+                    toRead += n - i;
+                    break;
+                }
+                held++;                               // page i is now pinned by me
+                if (c == Notebook::HIT) { skip++; continue; }
+                readPages(1);                         // MINE: I compute it, others wait for me
+                toRead++;
+                nb.finish(r.pages, i);                // ready + wake the waiters
+            }
+            int missing = nb.release(r.pages, held);  // STEP 8: let go of everything I held
             {
                 lock_guard<mutex> lock(outM);         // STEP 7
                 finished++;
                 lost += missing;                      // STEP 8
+                computed += toRead;                   // STEP 9
                 cout << "req " << r.id << "  skip " << skip << "  read " << toRead << "\n";
             }
         }
@@ -82,8 +96,9 @@ int main() {
     for (auto& w : workers) w.join();                 // STEP 7: wait for all 4
     auto ms = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
     cout << "finished " << finished << "/20  in " << ms << " ms\n";
-    cout << "entries " << nb.size() << "  (expect <= 5)\n";         // STEP 8: K = 5 now
+    cout << "entries " << nb.size() << "  (expect 8)\n";            // STEP 9: no limit again
     cout << "lost " << lost << "  (expect 0)\n";                    // STEP 8
+    cout << "computed " << computed << "  (expect 8)\n";            // STEP 9
 
     // Step 5c check: a notebook with only 4 entries. Expected: 0 2 0 2 1
     cout << "\nStep 5c check (K = 4)\n";

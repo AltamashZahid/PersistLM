@@ -28,7 +28,7 @@ void Notebook::insert(const vector<string>& pages) {
                 if (up != 0) seen[up].children--;       // its parent loses a child
                 seen.erase(victim);
             }
-            seen[h] = {parent, 0, storyNo, 0};          // new entry, no children, no users (STEP 8)
+            seen[h] = {parent, 0, storyNo, 0, true};    // new entry, no children, no users, ready (STEP 9)
             if (parent != 0) seen[parent].children++;   // parent gets one more child
         }
     }
@@ -40,7 +40,8 @@ int Notebook::matchPrefix(const vector<string>& pages) const {
     int skip = 0;
     for (const string& page : pages) {
         h = addPage(h, page);       // same update as insert
-        if (!seen.count(h)) break;  // first new page: stop
+        auto it = seen.find(h);
+        if (it == seen.end() || !it->second.ready) break;  // new or still computing: stop (STEP 9)
         skip++;
     }
     return skip;
@@ -55,7 +56,7 @@ int Notebook::acquire(const vector<string>& pages) {
     for (const string& page : pages) {
         h = addPage(h, page);
         auto it = seen.find(h);
-        if (it == seen.end()) break;  // first new page: stop
+        if (it == seen.end() || !it->second.ready) break;  // new or still computing: stop (STEP 9)
         it->second.refs++;            // bookmark: "I'm using this"
         skip++;
     }
@@ -74,6 +75,53 @@ int Notebook::release(const vector<string>& pages, int skip) {
         else it->second.refs--;
     }
     return missing;
+}
+
+// STEP 9: hash of the first n pages
+static ull prefixHash(const vector<string>& pages, int n) {
+    ull h = 0;
+    for (int j = 0; j < n; j++) h = addPage(h, pages[j]);
+    return h;
+}
+
+// STEP 9: decide page i. Caller must already hold pages 0..i-1 (so the parent exists).
+Notebook::Claim Notebook::claimOrWait(const vector<string>& pages, int i) {
+    unique_lock<mutex> lock(mtx);                    // unique_lock: wait() needs to unlock it
+    ull parent = prefixHash(pages, i);
+    ull h = addPage(parent, pages[i]);
+    while (true) {
+        storyNo++;                                   // LRU clock tick
+        auto it = seen.find(h);
+        if (it == seen.end()) {                      // nobody has it: claim it
+            if (seen.size() >= maxEntries) {         // full: make space first (same as insert)
+                ull victim = findVictim();
+                if (victim == 0) return NOSPACE;
+                ull up = seen[victim].parent;
+                if (up != 0) seen[up].children--;
+                seen.erase(victim);
+            }
+            seen[h] = {parent, 0, storyNo, 1, false};  // refs 1 = me, ready false = computing
+            if (parent != 0) seen[parent].children++;
+            return MINE;
+        }
+        if (!it->second.ready) {                     // someone else is computing it
+            readyCv.wait(lock);                      // sleep, lock released; re-check on wake
+            continue;                                // it may be ready now (or even gone)
+        }
+        it->second.refs++;                           // ready: hold it
+        it->second.lastUsed = storyNo;
+        return HIT;
+    }
+}
+
+// STEP 9: page i is computed. Mark it ready and wake everyone waiting.
+void Notebook::finish(const vector<string>& pages, int i) {
+    {
+        lock_guard<mutex> lock(mtx);
+        auto it = seen.find(prefixHash(pages, i + 1));
+        if (it != seen.end()) it->second.ready = true;
+    }
+    readyCv.notify_all();                            // all waiters, not just one
 }
 
 // Oldest leaf that is not part of the current story.
