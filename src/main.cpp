@@ -31,8 +31,8 @@ int main() {
         cout << "skip " << skip << "  read " << toRead << "  " << ms << " ms\n";
     }
 
-    // Step 5a check: Dog>Park should have 2 children
-    cout << "\nStep 5a check\n";
+    // Step 5b check: only Dog>Park>Rain should be marked
+    cout << "\nStep 5b check\n";
     Notebook demo;
     demo.insert({"Dog", "Park", "Rain"});
     demo.insert({"Dog", "Park", "Snow"});

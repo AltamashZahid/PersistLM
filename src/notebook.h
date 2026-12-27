@@ -17,4 +17,6 @@ private:
     };
     std::unordered_map<unsigned long long, Entry> seen;
     int storyNo = 0;
+
+    unsigned long long findVictim() const;  // which entry to erase (0 = none)
 };

@@ -1,4 +1,5 @@
 #include "notebook.h"
+#include <climits>
 #include <iostream>
 using namespace std;
 using ull = unsigned long long;
@@ -36,7 +37,27 @@ int Notebook::matchPrefix(const vector<string>& pages) const {
     return skip;
 }
 
+// Oldest leaf that is not part of the current story.
+ull Notebook::findVictim() const {
+    ull best = 0;
+    int oldest = INT_MAX;
+    for (const auto& p : seen) {
+        const Entry& e = p.second;
+        if (e.children != 0) continue;         // something depends on it
+        if (e.lastUsed == storyNo) continue;   // we are using it now
+        if (e.lastUsed < oldest) {             // older than the best so far
+            oldest = e.lastUsed;
+            best = p.first;
+        }
+    }
+    return best;
+}
+
 void Notebook::print() const {
-    for (const auto& p : seen)
-        cout << "children " << p.second.children << "  lastUsed " << p.second.lastUsed << "\n";
+    ull victim = findVictim();
+    for (const auto& p : seen) {
+        cout << "children " << p.second.children << "  lastUsed " << p.second.lastUsed;
+        if (p.first == victim) cout << "  <-- erase this";
+        cout << "\n";
+    }
 }
