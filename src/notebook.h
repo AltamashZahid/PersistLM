@@ -1,6 +1,6 @@
 #pragma once
-#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class Notebook {
@@ -10,5 +10,11 @@ public:
     void print() const;
 
 private:
-    std::set<unsigned long long> seen;
+    struct Entry {
+        unsigned long long parent;  // the entry before it (0 = none)
+        int children;               // how many entries continue from it
+        int lastUsed;               // story number that last used it
+    };
+    std::unordered_map<unsigned long long, Entry> seen;
+    int storyNo = 0;
 };

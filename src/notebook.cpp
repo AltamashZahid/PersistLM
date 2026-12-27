@@ -11,10 +11,17 @@ ull addPage(ull val, const string& s) {
 }
 
 void Notebook::insert(const vector<string>& pages) {
+    storyNo++;
     ull h = 0;
     for (const string& page : pages) {
+        ull parent = h;             // remember where we came from
         h = addPage(h, page);       // continue from the old h
-        seen.insert(h);             // save this beginning
+        if (seen.count(h)) {
+            seen[h].lastUsed = storyNo;                 // already known: used now
+        } else {
+            seen[h] = {parent, 0, storyNo};             // new entry, no children yet
+            if (parent != 0) seen[parent].children++;   // parent gets one more child
+        }
     }
 }
 
@@ -30,5 +37,6 @@ int Notebook::matchPrefix(const vector<string>& pages) const {
 }
 
 void Notebook::print() const {
-    for (const auto& s : seen) cout << s << "\n";
+    for (const auto& p : seen)
+        cout << "children " << p.second.children << "  lastUsed " << p.second.lastUsed << "\n";
 }
