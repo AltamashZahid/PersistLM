@@ -32,10 +32,11 @@ int main() {
     mutex m;
     condition_variable cv;
     bool closed = false;        // main says "no more requests"
-    int finished = 0;           // only the worker changes this
+    int finished = 0;           // STEP 7: now shared, guarded by outM
+    mutex outM;                 // STEP 7: guards finished and cout
 
-    // STEP 6: the worker is the only one that touches nb, so nb needs no lock yet
-    thread worker([&] {
+    // STEP 7: same loop, now a lambda so 4 threads can run it. nb locks itself.
+    auto work = [&] {
         while (true) {
             Request r;
             {
@@ -50,11 +51,16 @@ int main() {
             int toRead = (int)r.pages.size() - skip;
             readPages(toRead);
             nb.insert(r.pages);
-            finished++;
-
-            cout << "req " << r.id << "  skip " << skip << "  read " << toRead << "\n";
+            {
+                lock_guard<mutex> lock(outM);         // STEP 7
+                finished++;
+                cout << "req " << r.id << "  skip " << skip << "  read " << toRead << "\n";
+            }
         }
-    });
+    };
+
+    vector<thread> workers;                           // STEP 7
+    for (int i = 0; i < 4; i++) workers.push_back(thread(work));
 
     // STEP 6: main only produces requests: 20 = the 5 stories, 4 times
     auto start = chrono::steady_clock::now();
@@ -69,10 +75,14 @@ int main() {
         lock_guard<mutex> lock(m);
         closed = true;
     }
-    cv.notify_one();                                  // wake it so it can see closed
-    worker.join();                                    // wait until it has exited
+    cv.notify_all();                                  // STEP 7: wake all 4
+    for (auto& w : workers) w.join();                 // STEP 7: wait for all 4
     auto ms = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
     cout << "finished " << finished << "/20  in " << ms << " ms\n";
+    cout << "entries " << nb.size() << "  (expect 8)\n";            // STEP 7
+    cout << "after: ";
+    for (const auto& s : stories) cout << nb.matchPrefix(s) << " "; // expect 3 3 3 2 4
+    cout << "\n";
 
     // Step 5c check: a notebook with only 4 entries. Expected: 0 2 0 2 1
     cout << "\nStep 5c check (K = 4)\n";

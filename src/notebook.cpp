@@ -12,6 +12,7 @@ ull addPage(ull val, const string& s) {
 }
 
 void Notebook::insert(const vector<string>& pages) {
+    lock_guard<mutex> lock(mtx);    // STEP 7
     storyNo++;
     ull h = 0;
     for (const string& page : pages) {
@@ -34,6 +35,7 @@ void Notebook::insert(const vector<string>& pages) {
 }
 
 int Notebook::matchPrefix(const vector<string>& pages) const {
+    lock_guard<mutex> lock(mtx);    // STEP 7
     ull h = 0;
     int skip = 0;
     for (const string& page : pages) {
@@ -67,4 +69,9 @@ void Notebook::print() const {
         if (p.first == victim) cout << "  <-- erase this";
         cout << "\n";
     }
+}
+
+size_t Notebook::size() const {     // STEP 7
+    lock_guard<mutex> lock(mtx);
+    return seen.size();
 }
