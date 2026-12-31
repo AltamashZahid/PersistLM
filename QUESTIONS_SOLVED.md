@@ -37,6 +37,8 @@ reuse the notes of the first.
 | Q18 | Repair a damaged cache | readers and one writer | `open`, `repair` |
 | Q19 | Same hash, different text | hash collisions, Thue-Morse | `Entry::is` |
 | Q20 | Kill it at random moments | random testing against known answers | `crash_test.cpp` |
+| Q21 | Too many visitors | bounded queue | `server.cpp`, `overload_test.cpp` |
+| Q22 | How much does it help? | measure against no cache | `bench.cpp` |
 
 ---
 
@@ -392,10 +394,38 @@ repeat:
 
 **Not proven:** a power cut. After a kill the system still writes what it has in RAM.
 
+## Q21. Too many visitors
+
+**Problem:** 4 workers, and 50 people ask at the same moment. Nobody may wait for minutes without a word.
+
+**Idea:** a queue with a limit. 4 are being answered and 12 may wait. Number 17 gets error 503:
+"The server is busy", at once.
+
+**Traps:**
+- The web library has its own hidden queue: every waiting visitor needs a thread. With too few threads,
+  nobody is left to say "busy".
+- Count the visitors who are waiting **and** the ones being answered. Counting only the queue refuses
+  people in the moment before free workers take their jobs.
+- A visitor who leaves while waiting must give the place back. So look twice a second if they are still there.
+
+## Q22. How much does it help?
+
+**Problem:** Measure the time to the first word with and without the cache, with 4 visitors at once.
+The answers must be the same.
+
+**Idea:** two cases, also one where the cache cannot help:
+- A) many questions about one long text
+- B) every question about another text
+
+**Trap:** showing only case A would be cheating. Case B shows what the cache costs when it is useless.
+
 ---
 
-## Next questions
+## Known limits
 
-| # | Question |
-|---|---|
-| Q21 | Too many visitors: say "busy" |
+- One question per worker. With 4 long answers running, the 5th visitor waits. Real servers mix many
+  questions in one model step (continuous batching).
+- CPU only.
+- A power cut is not tested, and may lose the newest pages.
+- One damaged byte on the SSD throws away the whole cache.
+- Only for this computer (127.0.0.1): there are no accounts and no passwords.

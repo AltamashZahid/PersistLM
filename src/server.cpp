@@ -2,12 +2,13 @@
 // visitor -> /ask -> queue -> 4 workers -> model -> the answer goes back to that visitor, piece by piece
 #include "engine.h"
 #include "httplib.h"
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <mutex>
-#include <queue>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,6 +17,8 @@ using namespace std;
 const int WORKERS = 4, MODEL_THREADS = 2;   // the fastest setup in step 11c
 const int NOTEBOOK_PAGES = 300;             // about 385 KB each, so about 115 MB when full
 const int MAX_ANSWER = 200;                 // tokens
+const int MAX_WAITING = 12;                 // STEP 15d: visitors in the queue. More are told to come back later
+const int MAX_QUESTION = 64 * 1024;         // STEP 15d: bytes. The model can read only about 2000 tokens anyway
 const char* MODEL = "qwen2.5-0.5b-instruct-q4_k_m";
 const char* DISK_DIR = "cache";             // STEP 14b: the notes that survive a restart. Safe to delete
 const int DISK_PAGES = 2500;                // STEP 14c: about 400 KB each, so about 1 GB when full
@@ -110,6 +113,7 @@ $("send").onclick = async () => {
             if (done) break;
             $("answer").textContent += decoder.decode(value, { stream: true });
         }
+        if (res.status == 413) $("answer").textContent = "The question is too long.";
         if (res.ok) $("info").textContent = "from RAM " + (res.headers.get("X-Reused") - res.headers.get("X-From-Disk")) +
             " tokens, from SSD " + res.headers.get("X-From-Disk") + ", read by the model " + res.headers.get("X-Read") + ", reading took " + res.headers.get("X-Prefill-Ms") + " ms, first word after " +
             first + " s, total " + seconds() + " s";
@@ -121,12 +125,16 @@ $("send").onclick = async () => {
 };
 </script></body></html>)HTML";
 
-// server.exe [port] [cache folder] [pages on disk]     the crash test (step 15c) uses its own
+// server.exe [port] [cache folder] [pages on disk] [pages in RAM]     the tests use their own. 0 pages = no cache
 int main(int argc, char** argv) {
     const int port = argc > 1 ? atoi(argv[1]) : 8080;
     const string diskDir = argc > 2 ? argv[2] : DISK_DIR;
     const int diskPages = argc > 3 ? atoi(argv[3]) : DISK_PAGES;
+    const int ramPages = argc > 4 ? atoi(argv[4]) : NOTEBOOK_PAGES;
     httplib::Server server;
+    // STEP 15d: every visitor needs a thread while waiting. Some are left over, to tell the others "busy".
+    server.new_task_queue = [] { return new httplib::ThreadPool(WORKERS + MAX_WAITING + 8, 128); };
+    server.set_payload_max_length(MAX_QUESTION);
     server.set_tcp_nodelay(true);                          // send small pieces right away
     // The library lets two servers share a port. Turn that off, so an old server cannot answer by mistake.
     // Linux also needs REUSEADDR, or a killed server cannot start again for a minute (found in step 15c).
@@ -150,12 +158,13 @@ int main(int argc, char** argv) {
     for (auto& d : desks)
         if (!openDesk(d, model, MODEL_THREADS)) { fprintf(stderr, "error: cannot open a desk\n"); return 1; }
 
-    Notebook nb(NOTEBOOK_PAGES);                           // shared by all workers
+    Notebook nb(ramPages);                                 // shared by all workers
     // STEP 14b: shared too. The notes only fit this model and this llama.cpp, so both are in the name.
     // v2: pages saved before step 15b may be wrong (two texts with the same hash), so do not use them.
     DiskStore disk(diskDir, string(MODEL) + " llama.cpp b13735 v2", diskPages);
     printf("pages on the SSD: %d of at most %d\n", (int)disk.size(), diskPages);
-    queue<Job> q;                                          // guarded by m
+    deque<Job> q;                                          // guarded by m
+    int inside = 0;                                        // STEP 15d: waiting or being answered. Guarded by m
     bool closed = false;                                   // guarded by m
     mutex m;
     condition_variable cv;
@@ -169,9 +178,11 @@ int main(int argc, char** argv) {
                 cv.wait(lock, [&] { return !q.empty() || closed; });
                 if (q.empty()) return;
                 job = move(q.front());
-                q.pop();
+                q.pop_front();
             }
             answerJob(desks[id], nb, disk, asChat(job.prompt), *job.stream);
+            lock_guard<mutex> lock(m);
+            inside--;
         }
     };
     vector<thread> workers;
@@ -191,7 +202,14 @@ int main(int argc, char** argv) {
         auto s = make_shared<Stream>();
         {
             lock_guard<mutex> lock(m);
-            q.push({req.body, s});
+            if (inside >= WORKERS + MAX_WAITING) {         // STEP 15d: a quick "no" is better than waiting for minutes
+                res.status = 503;
+                res.set_header("Retry-After", "5");
+                res.set_content("The server is busy. Please try again in a moment.", "text/plain");
+                return;
+            }
+            inside++;
+            q.push_back({req.body, s});
         }
         cv.notify_one();
 
@@ -200,7 +218,16 @@ int main(int argc, char** argv) {
         bool failed;
         {
             unique_lock<mutex> lock(s->m);
-            s->cv.wait(lock, [&] { return s->started || s->finished; });
+            // STEP 15d: look twice a second whether the visitor is still there
+            while (!s->cv.wait_for(lock, chrono::milliseconds(500), [&] { return s->started || s->finished; })) {
+                if (!req.is_connection_closed()) continue;
+                s->gone = true;                            // if a worker already has it, it stops at the first word
+                lock.unlock();
+                lock_guard<mutex> queueLock(m);
+                for (auto it = q.begin(); it != q.end(); ++it)
+                    if (it->stream == s) { q.erase(it); inside--; break; }     // give the place to someone else
+                return;
+            }
             r = s->result;
             failed = s->finished && !r.ok;
         }

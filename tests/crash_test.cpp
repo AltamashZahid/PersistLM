@@ -4,7 +4,7 @@
 //   3) pages must really come back from the SSD, or this test would prove nothing
 // Run: .\crash.bat            Or: crash_test <server> [rounds] [seed]
 // A kill is not a power cut: the system still writes what it already has in RAM.
-#include "httplib.h"
+#include "server_process.h"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -16,90 +16,11 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifndef _WIN32
-#include <csignal>
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
 using namespace std;
 
-const int PORT = 8099;
 const string CACHE = "build/crash_cache";
-const string LOG = "build/crash_server.log";
 const int DISK_PAGES = 12;          // all questions together need 20, so the server keeps erasing and saving
 const int CLIENTS = 4;
-
-// ---- start and kill a program ----
-#ifdef _WIN32
-struct Server {
-    PROCESS_INFORMATION p{};
-    bool start(const string& exe, const string& args) {
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE log = CreateFileA(LOG.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        STARTUPINFOA si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdOutput = si.hStdError = log;
-        string cmd = "\"" + exe + "\" " + args;
-        bool ok = CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &p);
-        CloseHandle(log);
-        return ok;
-    }
-    bool running() { return WaitForSingleObject(p.hProcess, 0) == WAIT_TIMEOUT; }
-    void kill() {
-        TerminateProcess(p.hProcess, 1);            // at once: the server cannot clean up
-        WaitForSingleObject(p.hProcess, INFINITE);
-        CloseHandle(p.hProcess);
-        CloseHandle(p.hThread);
-    }
-};
-#else
-struct Server {
-    pid_t pid = -1;
-    bool start(const string& exe, const string& args) {
-        pid = fork();
-        if (pid == 0) {
-            int log = open(LOG.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-            dup2(log, 1);
-            dup2(log, 2);
-            execl("/bin/sh", "sh", "-c", ("exec " + exe + " " + args).c_str(), (char*)nullptr);
-            _exit(127);
-        }
-        return pid > 0;
-    }
-    bool running() { return waitpid(pid, nullptr, WNOHANG) == 0; }
-    void kill() { ::kill(pid, SIGKILL); waitpid(pid, nullptr, 0); }
-};
-#endif
-
-static void sleepMs(int ms) { this_thread::sleep_for(chrono::milliseconds(ms)); }
-
-// Waits until the model is loaded and the server answers
-static bool waitReady(Server& s) {
-    for (int i = 0; i < 600 && s.running(); i++) {
-        httplib::Client c("127.0.0.1", PORT);
-        c.set_read_timeout(60);
-        auto r = c.Get("/");
-        if (r && r->status == 200) return true;
-        sleepMs(100);
-    }
-    return false;
-}
-
-struct Reply { bool complete = false; int fromDisk = 0; string text; };
-
-static Reply askServer(const string& question) {
-    Reply out;
-    httplib::Client c("127.0.0.1", PORT);
-    c.set_read_timeout(60);
-    auto r = c.Post("/ask", question, "text/plain");
-    if (!r || r->status != 200) return out;         // the server was killed before the end
-    out.complete = true;
-    out.fromDisk = atoi(r->get_header_value("X-From-Disk").c_str());
-    out.text = r->body;
-    return out;
-}
 
 // 4 texts, 2 questions about each, so questions also share pages
 static vector<string> makeQuestions() {
@@ -124,6 +45,7 @@ static int countInLog(const string& what) {
 }
 
 int main(int argc, char** argv) {
+    LOG = "build/crash_server.log";
     if (argc < 2) { fprintf(stderr, "usage: crash_test <server> [rounds] [seed]\n"); return 2; }
     const string exe = argv[1];
     const int rounds = argc > 2 ? atoi(argv[2]) : 50;
