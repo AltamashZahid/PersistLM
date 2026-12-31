@@ -1,5 +1,6 @@
 #pragma once
 #include <condition_variable>  // STEP 9
+#include <cstdint>        // STEP 11b
 #include <mutex>          // STEP 7
 #include <string>
 #include <unordered_map>
@@ -21,7 +22,13 @@ public:
     // HIT and MINE pin the page (refs++), so release() it at the end.
     enum Claim { HIT, MINE, NOSPACE };
     Claim claimOrWait(const std::vector<std::string>& pages, int i);
-    void finish(const std::vector<std::string>& pages, int i);
+    void finish(const std::vector<std::string>& pages, int i, std::vector<uint8_t> notes = {});  // STEP 11b: + notes
+
+    // STEP 11b: copy out the notes of page i. You must hold it (HIT).
+    std::vector<uint8_t> getNotes(const std::vector<std::string>& pages, int i) const;
+    // STEP 11b: I got MINE but could not compute it: remove the page and wake the waiters.
+    // It also lets go of page i, so do not count it in release().
+    void abandon(const std::vector<std::string>& pages, int i);
 
 private:
     struct Entry {
@@ -30,6 +37,7 @@ private:
         int lastUsed;               // story number that last used it
         int refs;                   // STEP 8: workers using it now (> 0 = never evict)
         bool ready;                 // STEP 9: false = someone is still computing it
+        std::vector<uint8_t> notes; // STEP 11b: the model's notes (KV cache) for this page
     };
     std::unordered_map<unsigned long long, Entry> seen;
     int storyNo = 0;

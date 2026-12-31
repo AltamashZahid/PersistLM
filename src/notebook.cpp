@@ -28,7 +28,7 @@ void Notebook::insert(const vector<string>& pages) {
                 if (up != 0) seen[up].children--;       // its parent loses a child
                 seen.erase(victim);
             }
-            seen[h] = {parent, 0, storyNo, 0, true};    // new entry, no children, no users, ready (STEP 9)
+            seen[h] = {parent, 0, storyNo, 0, true, {}};    // new entry, no children, no users, ready (STEP 9)
             if (parent != 0) seen[parent].children++;   // parent gets one more child
         }
     }
@@ -100,7 +100,7 @@ Notebook::Claim Notebook::claimOrWait(const vector<string>& pages, int i) {
                 if (up != 0) seen[up].children--;
                 seen.erase(victim);
             }
-            seen[h] = {parent, 0, storyNo, 1, false};  // refs 1 = me, ready false = computing
+            seen[h] = {parent, 0, storyNo, 1, false, {}};  // refs 1 = me, ready false = computing
             if (parent != 0) seen[parent].children++;
             return MINE;
         }
@@ -115,13 +115,38 @@ Notebook::Claim Notebook::claimOrWait(const vector<string>& pages, int i) {
 }
 
 // STEP 9: page i is computed. Mark it ready and wake everyone waiting.
-void Notebook::finish(const vector<string>& pages, int i) {
+void Notebook::finish(const vector<string>& pages, int i, vector<uint8_t> notes) {
     {
         lock_guard<mutex> lock(mtx);
         auto it = seen.find(prefixHash(pages, i + 1));
-        if (it != seen.end()) it->second.ready = true;
+        if (it != seen.end()) {
+            it->second.notes = move(notes);          // STEP 11b: store them before anyone can see "ready"
+            it->second.ready = true;
+        }
     }
     readyCv.notify_all();                            // all waiters, not just one
+}
+
+// STEP 11b: copy out the notes of page i.
+vector<uint8_t> Notebook::getNotes(const vector<string>& pages, int i) const {
+    lock_guard<mutex> lock(mtx);
+    auto it = seen.find(prefixHash(pages, i + 1));
+    if (it == seen.end() || !it->second.ready) return {};
+    return it->second.notes;
+}
+
+// STEP 11b: computing page i failed. Remove it, so a waiter wakes up and tries it itself.
+void Notebook::abandon(const vector<string>& pages, int i) {
+    {
+        lock_guard<mutex> lock(mtx);
+        auto it = seen.find(prefixHash(pages, i + 1));
+        if (it != seen.end() && !it->second.ready) { // not ready: nobody else holds it, no children
+            ull up = it->second.parent;
+            if (up != 0) seen[up].children--;
+            seen.erase(it);
+        }
+    }
+    readyCv.notify_all();
 }
 
 // Oldest leaf that is not part of the current story.

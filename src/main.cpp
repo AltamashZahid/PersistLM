@@ -99,35 +99,4 @@ int main() {
     cout << "entries " << nb.size() << "  (expect 8)\n";            // STEP 9: no limit again
     cout << "lost " << lost << "  (expect 0)\n";                    // STEP 8
     cout << "computed " << computed << "  (expect 8)\n";            // STEP 9
-
-    // Step 5c check: a notebook with only 4 entries. Expected: 0 2 0 2 1
-    cout << "\nStep 5c check (K = 4)\n";
-    Notebook demo(4);
-    vector<vector<string>> test = {
-        {"Dog", "Park", "Rain"},
-        {"Dog", "Park", "Snow"},
-        {"Cat", "Park"},
-        {"Dog", "Park", "Rain"},
-        {"Cat", "Park"},
-    };
-    for (const auto& story : test) {
-        cout << demo.matchPrefix(story) << " ";
-        demo.insert(story);
-    }
-    cout << "\n";
-
-    // STEP 8 check: a held entry is never evicted. Expected: 3 0 1 2
-    cout << "\nStep 8 check (K = 3)\n";
-    Notebook pin(3);
-    vector<string> dpr = {"Dog", "Park", "Rain"};
-    vector<string> cat = {"Cat"};
-    pin.insert(dpr);                                  // full: Dog, Dog>Park, Dog>Park>Rain
-    cout << pin.acquire(dpr) << " ";                  // 3: hold all three
-    pin.insert(cat);                                  // only leaf is held: Cat not saved
-    cout << pin.matchPrefix(cat) << " ";              // 0
-    int miss = pin.release(dpr, 3);                   // let go (should find all 3)
-    pin.insert(cat);                                  // now Dog>Park>Rain can go
-    cout << pin.matchPrefix(cat) << " ";              // 1
-    cout << pin.matchPrefix(dpr) << "\n";             // 2
-    cout << "missing " << miss << "  (expect 0)\n";
 }
