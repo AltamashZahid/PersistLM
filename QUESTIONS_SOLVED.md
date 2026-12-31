@@ -34,6 +34,7 @@ reuse the notes of the first.
 | Q15 | Is the SSD worth it? | measure both | `ssd_test.cpp` |
 | Q16 | RAM, then SSD, then model | two-level cache | `ask` |
 | Q17 | Keep the disk under a limit | LRU with an ordered set | `save`, `used` |
+| Q18 | Repair a damaged cache | readers and one writer | `open`, `repair` |
 
 ---
 
@@ -322,13 +323,32 @@ still be used. In RAM the search stops at the first missing page.
 - Mark them **before** saving new pages, or a prompt pushes out its own pages.
 - Erase the old page and save the new one in one batch. After a crash, both happened or neither.
 
+## Q18. Repair a damaged cache
+
+**Problem:** Any byte of the cache file may be wrong, at the start or while running. Never return wrong
+notes, never stop the server, and have a working cache again without help.
+
+**Idea:** it is only a cache, so do not fix the file. Throw it away and start empty.
+Only for damage: with any other error (no permission, disk full) the files may be fine, so keep them.
+
+**The hard part:** 4 workers may be reading the file while one wants to replace it.
+Readers take a **shared** lock, the one who replaces takes it **alone** (`shared_mutex`).
+
+**Traps:**
+- 4 workers find the same damage: only the first repairs. The others see that the repair count changed.
+- An SSD that is really broken: after 3 repairs, continue without it.
+
+**Cost:** one bad byte throws away all pages, also the good ones.
+
 ---
 
 ## Next questions
 
 | # | Question |
 |---|---|
-| Q18 | Crash it, damage it, overload it: are the answers still right? |
+| Q19 | Two different texts with the same hash in RAM |
+| Q20 | Kill the server at random moments: are the answers still right? |
+| Q21 | Too many visitors: say "busy" |
 
 ## Known weak spot
 

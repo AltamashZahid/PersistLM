@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -21,7 +22,7 @@ public:
     DiskStore(const std::string& dir, const std::string& model, size_t maxPages = 1000);
     ~DiskStore();
 
-    bool isOpen() const { return db != nullptr; }
+    bool isOpen();
 
     // prefix = the tokens of ALL pages from the start up to and including this one,
     // because a page's notes depend on everything before it.
@@ -44,5 +45,13 @@ private:
     std::unordered_map<std::string, unsigned long long> lastUsed;       // page key -> when
     std::set<std::pair<unsigned long long, std::string>> byAge;         // the same, oldest first
     void setUsed(const std::string& key, unsigned long long when);
-    void open(const std::string& dir);
+
+    // STEP 15a: damaged files are replaced by new, empty ones. Everything in them can be computed again.
+    std::string dir;
+    std::shared_mutex files;        // shared = reading from db, alone = replacing db. Take mtx first
+    int repairs = 0;                // changed only with mtx and files
+    void open();
+    void openFiles();
+    void startEmpty();
+    void repair(const std::string& why);        // caller holds mtx
 };
