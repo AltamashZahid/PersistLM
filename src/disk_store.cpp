@@ -1,5 +1,6 @@
 #include "disk_store.h"
 #include "persistkv/db.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -9,13 +10,56 @@ using namespace std;
 // No checksum here: PersistKV already checks the CRC32 of every page it reads from disk.
 const size_t HEADER = 4;
 
-DiskStore::DiskStore(const string& dir, const string& modelName) : model(modelName) {
-    try {
-        pkv::Options opt;
-        opt.sync_writes = false;    // faster. A power cut may lose the newest pages: we just compute them again
+static string packTime(unsigned long long t) { return string((const char*)&t, sizeof(t)); }
+
+// STEP 14c: open the files and read back when each page was used.
+void DiskStore::open(const string& dir) {
+    pkv::Options opt;
+    opt.sync_writes = false;        // faster. A power cut may lose the newest pages: we just compute them again
+    db.reset(new pkv::DB(dir, opt));
+    auto readUses = [&] {
+        db->scan("u", "v", [&](const string& key, const string& value) {
+            unsigned long long t = 0;
+            if (value.size() == sizeof(t)) memcpy(&t, value.data(), sizeof(t));
+            setUsed(key.substr(1), t);
+            now = max(now, t);
+            return true;
+        });
+    };
+    readUses();
+    if (db->size() != 2 * lastUsed.size()) {    // every page has 2 keys. Not so: made by an older version
+        fprintf(stderr, "the cache in %s is from an older version: starting empty\n", dir.c_str());
+        db.reset();
+        pkv::DB::destroy(dir);
+        lastUsed.clear();
+        byAge.clear();
+        now = 0;
         db.reset(new pkv::DB(dir, opt));
+    }
+    while (lastUsed.size() > maxPages) {        // the limit is smaller than last time
+        string victim = byAge.begin()->second;
+        pkv::WriteBatch batch;
+        batch.remove(victim);
+        batch.remove("u" + victim);
+        db->write(batch);
+        lastUsed.erase(victim);
+        byAge.erase(byAge.begin());
+    }
+}
+
+void DiskStore::setUsed(const string& key, unsigned long long when) {
+    auto it = lastUsed.find(key);
+    if (it != lastUsed.end()) byAge.erase({it->second, key});
+    lastUsed[key] = when;
+    byAge.insert({when, key});
+}
+
+DiskStore::DiskStore(const string& dir, const string& modelName, size_t limit) : model(modelName), maxPages(limit) {
+    try {
+        open(dir);
     } catch (const exception& e) {
         fprintf(stderr, "warning: cannot open %s (%s). Continuing without the disk.\n", dir.c_str(), e.what());
+        db.reset();
     }
 }
 
@@ -34,15 +78,32 @@ string DiskStore::keyOf(const string& prefix) const {
 }
 
 bool DiskStore::save(const string& prefix, const vector<uint8_t>& notes) {
-    if (!db || notes.empty()) return false;
+    if (!db || notes.empty() || maxPages == 0) return false;
     string value(HEADER, '\0');
     value += prefix;
     value.append((const char*)notes.data(), notes.size());
     if (value.size() > pkv::kMaxValueSize) return false;            // PersistKV holds at most 1 MiB per value
     uint32_t len = (uint32_t)prefix.size();
     memcpy(&value[0], &len, 4);
+    string key = keyOf(prefix);
+    lock_guard<mutex> lock(mtx);
     try {
-        db->put(keyOf(prefix), value);
+        // STEP 14c: full? The page used longest ago goes. All in one batch: after a crash, all of it happened or none.
+        pkv::WriteBatch batch;
+        string victim;
+        if (!lastUsed.count(key) && lastUsed.size() >= maxPages) {
+            victim = byAge.begin()->second;
+            batch.remove(victim);
+            batch.remove("u" + victim);
+        }
+        batch.put(string(key), move(value));
+        batch.put("u" + key, packTime(now + 1));
+        db->write(batch);
+        if (!victim.empty()) {
+            byAge.erase(byAge.begin());
+            lastUsed.erase(victim);
+        }
+        setUsed(key, ++now);
         return true;
     } catch (const exception& e) {
         fprintf(stderr, "warning: page not saved to disk (%s)\n", e.what());
@@ -70,6 +131,30 @@ bool DiskStore::load(const string& prefix, vector<uint8_t>& notes) {
 }
 
 size_t DiskStore::size() {
-    if (!db) return 0;
-    try { return (size_t)db->size(); } catch (const exception&) { return 0; }
+    lock_guard<mutex> lock(mtx);
+    return db ? lastUsed.size() : 0;
+}
+
+// STEP 14c: the last page gets the oldest time, so a prompt is erased from its end.
+// Its first pages are the ones other prompts can share.
+void DiskStore::used(const vector<string>& prefixes) {
+    if (!db || prefixes.empty()) return;
+    lock_guard<mutex> lock(mtx);
+    try {
+        pkv::WriteBatch batch;
+        vector<pair<string, unsigned long long>> times;
+        unsigned long long t = now;
+        for (size_t i = prefixes.size(); i-- > 0;) {
+            string key = keyOf(prefixes[i]);
+            if (!lastUsed.count(key)) continue;         // not on disk
+            batch.put("u" + key, packTime(++t));
+            times.push_back({key, t});
+        }
+        if (batch.empty()) return;
+        db->write(batch);
+        for (auto& p : times) setUsed(p.first, p.second);
+        now = t;
+    } catch (const exception& e) {
+        fprintf(stderr, "warning: cache order not saved (%s)\n", e.what());
+    }
 }

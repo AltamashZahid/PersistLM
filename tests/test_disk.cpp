@@ -1,4 +1,4 @@
-// Tests for the DiskStore (step 14a). No model needed.
+// Tests for the DiskStore (steps 14a and 14c). No model needed.
 // Build and run: .\test.bat
 #include "../src/disk_store.h"
 #include "persistkv/db.h"
@@ -103,6 +103,90 @@ void testThreads() {
     CHECK(bad == 0);
 }
 
+// STEP 14c. A new folder for these: the limit counts all pages in it.
+const string DIR2 = "build/test_limit_db";
+
+// which of the pages p0..p(n-1) are still there, for example "0.2" = p0 and p2, but not p1
+string left(DiskStore& disk, int n) {
+    string s;
+    vector<uint8_t> out;
+    for (int i = 0; i < n; i++) s += disk.load("p" + to_string(i), out) && out == fakeNotes(i) ? to_string(i) : ".";
+    return s;
+}
+
+void testLimit() {
+    filesystem::remove_all(DIR2);
+    {
+        DiskStore disk(DIR2, "m", 3);
+        for (int i = 0; i < 3; i++) CHECK(disk.save("p" + to_string(i), fakeNotes(i)));
+        disk.used({"p0"});                          // now p1 is the oldest
+        CHECK(disk.save("p2", fakeNotes(2)));       // already there: nothing is erased
+        CHECK(left(disk, 3) == "012");
+        CHECK(disk.save("p3", fakeNotes(3)));
+        CHECK(left(disk, 4) == "0.23" && disk.size() == 3);
+    }
+    {
+        DiskStore disk(DIR2, "m", 3);               // restart: the order is still known (0, 2, 3)
+        CHECK(disk.size() == 3);
+        disk.used({"p0", "p2"});                    // one prompt: its last page is older. Order: 3, 2, 0
+        CHECK(disk.save("p4", fakeNotes(4)));
+        CHECK(left(disk, 5) == "0.2.4");
+        CHECK(disk.save("p5", fakeNotes(5)));
+        CHECK(left(disk, 6) == "0...45");
+    }
+    DiskStore disk(DIR2, "m", 1);                   // restart with a smaller limit
+    CHECK(left(disk, 6) == ".....5" && disk.size() == 1);
+}
+
+void testFileStops() {                              // 300 pages through a limit of 10: the file must not keep growing
+    filesystem::remove_all(DIR2);
+    vector<uint8_t> notes = fakeNotes(1);
+    {
+        DiskStore disk(DIR2, "m", 10);
+        for (int i = 0; i < 300; i++) CHECK(disk.save("x" + to_string(i), notes));
+        CHECK(disk.size() == 10);
+    }
+    double mb = filesystem::file_size(DIR2 + "/" + pkv::DB::kDataFile) / 1e6;
+    printf("  300 pages saved, limit 10: the file is %.1f MB (without a limit: about 120 MB)\n", mb);
+    CHECK(mb < 20);
+}
+
+void testLimitThreads() {                           // 4 threads save and use more pages than the limit
+    filesystem::remove_all(DIR2);
+    atomic<int> bad{0};
+    {
+        DiskStore disk(DIR2, "m", 5);
+        vector<thread> t;
+        for (int k = 0; k < 4; k++) t.push_back(thread([&, k] {
+            vector<uint8_t> out;
+            for (int i = 0; i < 40; i++) {
+                int page = (i * 7 + k * 3) % 12;
+                string p = "t" + to_string(page);
+                if (disk.load(p, out)) { if (out != fakeNotes(page)) bad++; }
+                else if (!disk.save(p, fakeNotes(page))) bad++;
+                disk.used({p, "t0"});
+                if (disk.size() > 5) bad++;
+            }
+        }));
+        for (auto& x : t) x.join();
+    }
+    CHECK(bad == 0);
+    DiskStore disk(DIR2, "m", 5);
+    CHECK(disk.size() == 5);
+}
+
+void testOldVersion() {                             // files of step 14b do not know when a page was used
+    filesystem::remove_all(DIR2);
+    {
+        pkv::DB db(DIR2);
+        db.put("0123456789abcdef:0123456789abcdef", "old page");
+    }
+    printf("  (one message about an older version is expected here)\n");
+    DiskStore disk(DIR2, "m", 5);
+    CHECK(disk.isOpen() && disk.size() == 0);
+    CHECK(disk.save("p0", fakeNotes(0)) && left(disk, 1) == "0");
+}
+
 void testNoDisk() {                                 // the folder cannot be made: work without a disk
     printf("  (one warning is expected here)\n");
     DiskStore disk("build/no/such/folder", "model A");
@@ -123,6 +207,10 @@ int main() {
         {"empty or too big", testBadInput},
         {"damaged page is refused", testDamaged},
         {"4 threads", testThreads},
+        {"limit: the oldest page goes", testLimit},
+        {"limit: the file stops growing", testFileStops},
+        {"limit: 4 threads", testLimitThreads},
+        {"files of an older version", testOldVersion},
         {"no disk", testNoDisk},
     };
     int bad = 0;

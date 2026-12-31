@@ -17,6 +17,7 @@ const int NOTEBOOK_PAGES = 300;             // about 385 KB each, so about 115 M
 const int MAX_ANSWER = 200;                 // tokens
 const char* MODEL = "qwen2.5-0.5b-instruct-q4_k_m";
 const char* DISK_DIR = "cache";             // STEP 14b: the notes that survive a restart. Safe to delete
+const int DISK_PAGES = 2500;                // STEP 14c: about 400 KB each, so about 1 GB when full
 
 // STEP 12c: the box between a worker (puts words in) and one visitor's thread (takes them out).
 // Everything in it is guarded by m.
@@ -137,8 +138,8 @@ int main() {
 
     Notebook nb(NOTEBOOK_PAGES);                           // shared by all workers
     // STEP 14b: shared too. The notes only fit this model and this llama.cpp, so both are in the name.
-    DiskStore disk(DISK_DIR, string(MODEL) + " llama.cpp b13735");
-    printf("pages on the SSD: %d\n", (int)disk.size());
+    DiskStore disk(DISK_DIR, string(MODEL) + " llama.cpp b13735", DISK_PAGES);
+    printf("pages on the SSD: %d of at most %d\n", (int)disk.size(), DISK_PAGES);
     queue<Job> q;                                          // guarded by m
     bool closed = false;                                   // guarded by m
     mutex m;

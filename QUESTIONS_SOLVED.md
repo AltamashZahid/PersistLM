@@ -33,6 +33,7 @@ reuse the notes of the first.
 | Q14 | Store that survives a restart | key-value store on disk | `DiskStore` |
 | Q15 | Is the SSD worth it? | measure both | `ssd_test.cpp` |
 | Q16 | RAM, then SSD, then model | two-level cache | `ask` |
+| Q17 | Keep the disk under a limit | LRU with an ordered set | `save`, `used` |
 
 ---
 
@@ -298,13 +299,35 @@ is loaded from the SSD once.
 
 **Not saved in a power cut:** the newest pages, because `sync_writes` is off. The model reads them again.
 
+## Q17. Keep the disk under a limit
+
+**Problem:** At most K pages on disk. When it is full, erase the page that was used longest ago.
+The order must still be known after a restart.
+
+```
+K = 3.  save p0, p1, p2      order (oldest first): p0 p1 p2
+use p0                       order: p1 p2 p0
+save p3                      p1 is erased
+```
+
+**Idea:** a `set` of (last used, page), so the oldest is `begin()`: O(log N). On disk every page also has
+a tiny second key with its time, so the order can be read back at the start.
+
+**Why not only leaves, like Q3?** On disk each page is found by its own key, so a page after a hole can
+still be used. In RAM the search stops at the first missing page.
+
+**Traps:**
+- A popular page is served from RAM. Tell the disk too, or that page looks old there and gets erased.
+- Mark the pages of a prompt from last to first, so its end is erased first. Other prompts can share its start.
+- Mark them **before** saving new pages, or a prompt pushes out its own pages.
+- Erase the old page and save the new one in one batch. After a crash, both happened or neither.
+
 ---
 
 ## Next questions
 
 | # | Question |
 |---|---|
-| Q17 | Keep the disk under a size limit |
 | Q18 | Crash it, damage it, overload it: are the answers still right? |
 
 ## Known weak spot

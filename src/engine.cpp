@@ -96,11 +96,13 @@ Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const On
 
     // 1) every full page: RAM, then SSD, then the model
     string prefix;                  // STEP 14b: all pages up to this one = the key on disk
+    vector<string> prefixes;        // STEP 14c: the key of every page
     int held = 0;                   // pages 0..held-1 are pinned by me
-    bool ok = true, saving = true;
+    bool ok = true, saving = true, marked = false;
     for (int i = 0; i < nPages && ok; i++) {
         int pos = i * BLOCK;
         prefix += pages[i];
+        prefixes.push_back(prefix);
         Notebook::Claim c = saving ? nb.claimOrWait(pages, i) : Notebook::NOSPACE;
         if (c == Notebook::HIT) {
             held++;
@@ -126,9 +128,14 @@ Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const On
         if (notes.empty()) { nb.abandon(pages, i); saving = false; continue; }
         nb.finish(pages, i, notes);                        // first wake the others: they only need RAM
         held++;
+        if (disk && !marked) {                             // STEP 14c: my earlier pages are in use now. Say so before
+            disk->used(prefixes);                          // saving, or the new page could push them out
+            marked = true;
+        }
         if (disk) disk->save(prefix, notes);               // STEP 14b: then the slower SSD
     }
     nb.release(pages, held);        // the notes are on the desk now: the shelf copy may go
+    if (disk) disk->used(prefixes); // STEP 14c: also pages found in RAM, or popular pages would look old on disk
 
     // 2) the last few tokens are always read
     int tail = nPages * BLOCK;
