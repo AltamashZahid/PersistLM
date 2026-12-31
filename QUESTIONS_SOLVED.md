@@ -1,0 +1,280 @@
+# Questions solved
+
+PersistLM, broken into CP problems, in the order they were solved.
+
+**The story:** many people ask one AI model questions. Before answering, the model must *read* the
+question, page by page, and that is slow. If two questions start the same way, the second one should
+reuse the notes of the first.
+
+**Words used here**
+
+| Word | Meaning |
+|---|---|
+| page | a small piece of the text (32 tokens with the real model) |
+| story | one full prompt = a list of pages |
+| notes | what the model remembers after reading a page (its KV cache) |
+| notebook | where the notes are kept in RAM |
+
+| # | Question | CP idea | Code |
+|---|---|---|---|
+| Q1 | Skip the known pages | rolling hash of a prefix, hash map | `matchPrefix`, `insert` |
+| Q2 | Who continues from whom? | tree, count of children | `Entry` |
+| Q3 | Which page do we erase? | oldest leaf | `findVictim` |
+| Q4 | Notebook with a limit | LRU cache on a tree | `insert` |
+| Q5 | One queue, one worker | producer and consumer | `main.cpp` |
+| Q6 | Many workers, one notebook | mutex | `Notebook::mtx` |
+| Q7 | Never erase a page in use | reference count | `acquire`, `release` |
+| Q8 | Compute each page once | claim, wait, wake up | `claimOrWait`, `finish`, `abandon` |
+| Q9 | Reuse must not change the answer | fixed blocks | `makePages`, `saveBlock`, `loadBlock` |
+| Q10 | Answer one prompt | all of the above together | `ask` |
+| Q11 | How many workers? | try all, measure | `llm_notebook.cpp` |
+| Q12 | Give each visitor their own answer | one box per job | `server.cpp` |
+| Q13 | Send words as they are written | producer and consumer again | `answerJob`, `sendNext` |
+| Q14 | Survive a restart | key-value store on disk | `DiskStore` |
+
+---
+
+## Q1. Skip the known pages
+
+**Problem:** Stories arrive one by one. For each one, print how many pages **from the start** were
+already seen in the same order. Then remember the story.
+
+**Input:** N stories, each a list of pages. **Output:** one number per story.
+
+```
+Dog Park Rain   -> 0
+Dog Park Snow   -> 2     Dog, Park are known
+Cat Park Rain   -> 0     Park is known, but not after Cat
+```
+
+**Idea:** a page's notes depend on everything before it, so `Park` after `Dog` is not `Park` after
+`Cat`. Hash the whole prefix, and continue from the old hash: `h = addPage(h, page)`.
+Go page by page and stop at the first hash that is not in the map.
+
+**Trap:** `DogPark` as one page must not equal `Dog`, `Park`. So a `>` is added after every page.
+
+**Cost:** O(length of the text).
+
+## Q2. Who continues from whom?
+
+**Problem:** For every saved page, know its parent, how many pages continue from it, and when it was
+last used.
+
+```
+Dog -> Park -> Rain
+            -> Snow
+children:  Dog 1,  Park 2,  Rain 0,  Snow 0
+```
+
+**Idea:** the stories form a tree. When a **new** page is saved, its parent gets `children++`.
+When a page is seen again, only `lastUsed` changes.
+
+**Trap:** `children++` for a page that was already there would count it twice.
+
+## Q3. Which page do we erase?
+
+**Problem:** The notebook is full. Choose one page to erase.
+
+**Rules:** it must have no children, must not belong to the current story, and must be the least
+recently used of those that are left.
+
+```
+story 1: Dog Park Rain      story 2: Dog Park Snow      story 3: Cat (needs space)
+leaves:  Rain (used in 1),  Snow (used in 2)      ->  erase Rain
+```
+
+**Idea:** loop over all pages and keep the oldest allowed leaf.
+
+**Trap:** erasing `Dog` first makes `Park` and `Rain` useless, because the search stops at `Dog`.
+
+**Cost:** O(N) per erase. A `set` ordered by `lastUsed` would make it O(log N). With 300 pages it
+does not matter yet.
+
+## Q4. Notebook with a limit
+
+**Problem:** Same as Q1, but at most K pages may be saved.
+
+```
+K = 3
+Dog Park Rain   -> 0
+Dog Park Snow   -> 2     Rain is erased
+Cat             -> 0     Snow is erased
+Dog Park        -> 2     still here
+```
+
+**Idea:** before saving a new page, if it is full, erase the page from Q3 and do `children--` on its
+parent. If nothing can be erased, stop saving. The story is still answered, only not remembered.
+
+## Q5. One queue, one worker
+
+**Problem:** People add prompts at any time. A worker answers them in order, sleeps when there is
+nothing to do, and stops only when the queue is closed **and** empty.
+
+**Idea:** `queue` + `mutex` + `condition_variable`. The worker waits until
+`!q.empty() || closed`.
+
+**Trap:** checking in an endless loop instead of sleeping burns a whole CPU core.
+
+## Q6. Many workers, one notebook
+
+**Problem:** 4 workers use the same notebook at the same time. The result must be as if they took turns.
+
+**Idea:** one lock. Every public function takes it first.
+
+**Trap:** do not hold the lock while the model is reading. That is the slow part, and everyone else
+would wait for it.
+
+## Q7. Never erase a page in use
+
+**Problem:** Worker A is using `Dog, Park`. Worker B needs space. B must not erase A's pages.
+
+```
+K = 2
+A holds Dog, Park
+B wants to save Cat  ->  no space, B continues without saving
+A lets go
+B wants to save Cat  ->  Park is erased, Cat is saved
+```
+
+**Idea:** a counter on each page. Start using: `refs++`. Done: `refs--`. Q3 gets one more rule:
+only pages with `refs == 0` may be erased.
+
+**Trap:** finding the page and doing `refs++` must happen under **one** lock. Otherwise the page can
+be erased in between.
+
+## Q8. Compute each page once
+
+**Problem:** 4 people send the same new 3-page story at the same moment. The model must read 3 pages,
+not 12.
+
+**Idea:** for each page a worker gets one of three replies:
+
+| Reply | Meaning |
+|---|---|
+| `HIT` | it is ready, use it |
+| `MINE` | nobody has it: you compute it, then call `finish` |
+| `NOSPACE` | the notebook is full: compute without saving |
+
+If someone else is computing the page, wait until it is ready.
+
+**Traps:**
+- After waking up, check again. The page may be ready, or it may be gone.
+- If the worker with `MINE` fails, it must call `abandon`. Otherwise the others wait forever.
+
+## Q9. Reuse must not change the answer
+
+**Problem:** Save the model's notes after reading, load them later, and get **exactly** the same
+answer as without saving.
+
+**What went wrong first:** reading the same tokens in different group sizes gives slightly different
+numbers, and that was enough to change the answer.
+
+**Idea:** always read in fixed blocks of 32 tokens, with or without reuse. Always read at least the
+last token again, because the model only guesses the next word after reading a token.
+
+```
+409 tokens  ->  12 full blocks (384 tokens) can be reused, 25 are always read
+ 64 tokens  ->   1 full block  (32 tokens)  can be reused, 32 are always read
+```
+
+**Result:** 409 tokens took about 2950 ms to read, and about 220 ms with reuse.
+
+## Q10. Answer one prompt
+
+**Problem:** Given a prompt and the shared notebook, write the answer and read as little as possible.
+
+**Idea:**
+```
+cut the prompt into pages
+for each page:
+    HIT      -> load its notes
+    MINE     -> read it, save its notes, finish (or abandon if it failed)
+    NOSPACE  -> read it, do not save
+let go of all pages
+read the last tokens
+write the answer, one token at a time
+```
+
+**Trap:** each worker needs its own "desk" (the model's working memory). The model itself is loaded
+once and shared.
+
+**Cost note:** `claimOrWait` hashes the prefix again for every page, so P pages cost O(P^2) hashing.
+That is tiny next to the model. Keeping the old hash would make it O(P).
+
+## Q11. How many workers?
+
+**Problem:** The CPU is fixed. Choose workers x model threads so that 20 prompts finish soonest.
+
+**Idea:** try each one and measure. On an i5-13500H:
+
+| workers x threads | total | average wait | pages read |
+|---|---|---|---|
+| **4 x 2** | **11.5 s** | **7.9 s** | 24 of 24 |
+| 2 x 2 | 14.3 s | 9.1 s | 24 of 24 |
+| 1 x 4 | 23.8 s | 14.1 s | 24 of 24 |
+
+24 of 24 means every different page was read exactly once (Q8 works).
+
+## Q12. Give each visitor their own answer
+
+**Problem:** Many browsers ask at once and 4 workers answer. Every visitor must get the answer to
+**their** question.
+
+**Idea:** each job carries its own box. The worker puts the answer in that box, and only that visitor
+waits on it.
+
+**Traps:** an empty question gets error 400, and a too long one gets error 500. Two servers must not
+share one port, or an old one may answer.
+
+## Q13. Send words as they are written
+
+**Problem:** Show each word as soon as it is written. If the visitor leaves, stop working for them.
+
+**Idea:** Q5 again, but now the worker produces words and the visitor's thread consumes them.
+A flag `gone` tells the worker to stop.
+
+**Traps:**
+- Do not hold the lock while sending: a slow visitor would block the worker.
+- Either side may leave first, so both share the box (`shared_ptr`).
+
+**Known limit:** with 4 long answers running, the 5th visitor waits for a free worker.
+
+## Q14. Survive a restart
+
+**Problem:** Two operations: `save(prefix, notes)` and `load(prefix)`. `load` must still work after the
+program is closed and opened again, and must **never** return wrong notes. "Not found" is always allowed.
+
+**Idea:** a key-value store on disk ([PersistKV](https://github.com/AltamashZahid/persist_KV)).
+```
+key   = hash(model name) : hash(prefix)
+value = [prefix length][prefix][notes]
+```
+
+| Danger | Protection |
+|---|---|
+| notes of another model | the model name is in the key |
+| two prefixes with the same hash | the prefix is stored too, and compared |
+| damaged file | PersistKV checks the CRC32 of every page it reads |
+| disk does not work | a warning, and the program continues without it |
+
+**Trap:** `prefix` is **all** pages up to this one, not only this page. Same reason as Q1.
+
+**Not done yet:** the server does not use it. That is Q16.
+
+---
+
+## Next questions
+
+| # | Question |
+|---|---|
+| Q15 | From what length is loading notes from the SSD faster than reading again? |
+| Q16 | Look in RAM, then on the SSD, then ask the model |
+| Q17 | Keep the disk under a size limit |
+| Q18 | Crash it, damage it, overload it: are the answers still right? |
+
+## Known weak spot
+
+The notebook in RAM (Q1) trusts the hash and does not compare the text. By accident, a collision is
+almost impossible. But this hash works modulo 2^64, and for that kind there are known ways to build two
+different texts with the same hash on purpose (anti-hash tests on Codeforces). Q14 already compares the
+text. Q1 should do the same before strangers can use the server.
