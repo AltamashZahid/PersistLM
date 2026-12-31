@@ -76,6 +76,10 @@ static vector<string> makePages(const vector<llama_token>& toks) {
     return pages;
 }
 
+vector<string> promptPages(const Engine& e, const string& prompt) {    // STEP 13
+    return makePages(tokenize(e.vocab, prompt));
+}
+
 Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const OnPiece& onPiece) {
     Result r;
     vector<llama_token> toks = tokenize(e.vocab, prompt);

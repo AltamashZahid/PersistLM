@@ -6,6 +6,7 @@
 #include "notebook.h"
 #include <functional>
 #include <string>
+#include <vector>
 
 // One desk. A desk may be used by only one thread at a time.
 struct Engine {
@@ -29,6 +30,9 @@ void freeModel(llama_model* model);
 
 bool openDesk(Engine& e, llama_model* model, int modelThreads); // all desks share one model
 void closeDesk(Engine& e);
+
+// STEP 13: the pages ask() will use for this prompt (full blocks only)
+std::vector<std::string> promptPages(const Engine& e, const std::string& prompt);
 
 // STEP 12c: called after every new token with its text and the result so far. false = stop writing.
 using OnPiece = std::function<bool(const std::string& text, const Result& soFar)>;
