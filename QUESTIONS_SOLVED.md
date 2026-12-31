@@ -35,6 +35,8 @@ reuse the notes of the first.
 | Q16 | RAM, then SSD, then model | two-level cache | `ask` |
 | Q17 | Keep the disk under a limit | LRU with an ordered set | `save`, `used` |
 | Q18 | Repair a damaged cache | readers and one writer | `open`, `repair` |
+| Q19 | Same hash, different text | hash collisions, Thue-Morse | `Entry::is` |
+| Q20 | Kill it at random moments | random testing against known answers | `crash_test.cpp` |
 
 ---
 
@@ -340,19 +342,60 @@ Readers take a **shared** lock, the one who replaces takes it **alone** (`shared
 
 **Cost:** one bad byte throws away all pages, also the good ones.
 
+## Q19. Same hash, different text
+
+**Problem:** Q1 trusts the hash. Find two different prompts with the same hash, then make sure they are
+never mixed up.
+
+**The attack was easy.** The base was 131, but a character can be up to 255:
+```
+(1, 131):  1*131 + 131 = 262
+(2,   0):  2*131 +   0 = 262      same hash
+```
+Token numbers are such bytes, so thousands of normal word pairs had the same hash:
+```
+visitor 1:  My favourite word is Pizza. ...   ->  Pizza
+visitor 2:  My favourite word is after. ...   ->  Pizza      WRONG, and it is visitor 1's word
+```
+
+**Idea, two parts:**
+1. Compare the text too. Each entry keeps its page. Because the parent was checked the same way,
+   comparing one page is enough for the whole prefix. This makes it **correct**.
+2. A base bigger than 255. This makes collisions **rare**.
+
+**Why part 2 alone is not enough:** Thue-Morse strings collide for every odd base modulo 2^64.
+
+**Traps:**
+- Same hash but other text: read it without saving. Never wait for the other page.
+- Wrong notes may already be on the disk, so the server ignores pages saved before this fix.
+
+## Q20. Kill it at random moments
+
+**Problem:** Kill the server at a random moment, many times. Every complete answer must still be right,
+and the server must always start again.
+
+**Idea:** a stress test, like comparing with a brute force solution.
+```
+right[i] = answer from a new server without a cache       (the brute force)
+repeat:
+    start the server, 4 clients ask random questions
+    kill it after a random time, sometimes while it is still starting
+    every complete answer must equal right[i]
+```
+
+**Traps:**
+- If the cache were always empty, all answers would be right too. So the test also needs tokens from the SSD.
+- If the cache is never full, it soon stops saving. The limit must be smaller than what the questions need.
+- Plant a bug and check that the test fails.
+
+**Found by this test:** on Linux a killed server could not start again, because its port was still busy.
+
+**Not proven:** a power cut. After a kill the system still writes what it has in RAM.
+
 ---
 
 ## Next questions
 
 | # | Question |
 |---|---|
-| Q19 | Two different texts with the same hash in RAM |
-| Q20 | Kill the server at random moments: are the answers still right? |
 | Q21 | Too many visitors: say "busy" |
-
-## Known weak spot
-
-The notebook in RAM (Q1) trusts the hash and does not compare the text. By accident, a collision is
-almost impossible. But this hash works modulo 2^64, and for that kind there are known ways to build two
-different texts with the same hash on purpose (anti-hash tests on Codeforces). Q14 already compares the
-text. Q1 should do the same before strangers can use the server.

@@ -18,7 +18,8 @@ public:
     size_t size() const;  // STEP 7: how many entries
 
     // STEP 9: one page at a time. HIT = ready, use it. MINE = you compute it, then call finish.
-    // NOSPACE = full and nothing can be evicted: compute the rest without saving.
+    // NOSPACE = full and nothing can be evicted, or another text has the same hash (STEP 15b):
+    // compute the rest without saving.
     // HIT and MINE pin the page (refs++), so release() it at the end.
     enum Claim { HIT, MINE, NOSPACE };
     Claim claimOrWait(const std::vector<std::string>& pages, int i);
@@ -38,6 +39,9 @@ private:
         int refs;                   // STEP 8: workers using it now (> 0 = never evict)
         bool ready;                 // STEP 9: false = someone is still computing it
         std::vector<uint8_t> notes; // STEP 11b: the model's notes (KV cache) for this page
+        std::string page;           // STEP 15b: the text itself, because two texts can have the same hash
+        // Is this really the page I mean? The parent was checked the same way, so the whole prefix is right.
+        bool is(unsigned long long parentHash, const std::string& text) const { return parent == parentHash && page == text; }
     };
     std::unordered_map<unsigned long long, Entry> seen;
     int storyNo = 0;

@@ -4,11 +4,15 @@
 using namespace std;
 using ull = unsigned long long;
 
+// STEP 15b: the base must be bigger than any character (255). It was 131, and then many small changes
+// gave the same hash: (1, 131) and (2, 0), because 1*131 + 131 = 2*131 + 0.
+const ull BASE = 1099511628211ULL;
+
 ull addPage(ull val, const string& s) {
     for (char c : s) {
-        val = val * 131 + (unsigned char)c;
+        val = val * BASE + (unsigned char)c;
     }
-    return val * 131 + '>';
+    return val * BASE + '>';
 }
 
 void Notebook::insert(const vector<string>& pages) {
@@ -19,6 +23,7 @@ void Notebook::insert(const vector<string>& pages) {
         ull parent = h;             // remember where we came from
         h = addPage(h, page);       // continue from the old h
         if (seen.count(h)) {
+            if (!seen[h].is(parent, page)) return;      // STEP 15b: same hash, other text: stop saving
             seen[h].lastUsed = storyNo;                 // already known: used now
         } else {
             if (seen.size() >= maxEntries) {            // full: make space first
@@ -28,7 +33,7 @@ void Notebook::insert(const vector<string>& pages) {
                 if (up != 0) seen[up].children--;       // its parent loses a child
                 seen.erase(victim);
             }
-            seen[h] = {parent, 0, storyNo, 0, true, {}};    // new entry, no children, no users, ready (STEP 9)
+            seen[h] = {parent, 0, storyNo, 0, true, {}, page};    // new entry, no children, no users, ready (STEP 9)
             if (parent != 0) seen[parent].children++;   // parent gets one more child
         }
     }
@@ -39,9 +44,11 @@ int Notebook::matchPrefix(const vector<string>& pages) const {
     ull h = 0;
     int skip = 0;
     for (const string& page : pages) {
+        ull parent = h;
         h = addPage(h, page);       // same update as insert
         auto it = seen.find(h);
         if (it == seen.end() || !it->second.ready) break;  // new or still computing: stop (STEP 9)
+        if (!it->second.is(parent, page)) break;           // STEP 15b: same hash, other text
         skip++;
     }
     return skip;
@@ -54,9 +61,11 @@ int Notebook::acquire(const vector<string>& pages) {
     ull h = 0;
     int skip = 0;
     for (const string& page : pages) {
+        ull parent = h;
         h = addPage(h, page);
         auto it = seen.find(h);
         if (it == seen.end() || !it->second.ready) break;  // new or still computing: stop (STEP 9)
+        if (!it->second.is(parent, page)) break;           // STEP 15b: same hash, other text
         it->second.refs++;            // bookmark: "I'm using this"
         skip++;
     }
@@ -100,10 +109,11 @@ Notebook::Claim Notebook::claimOrWait(const vector<string>& pages, int i) {
                 if (up != 0) seen[up].children--;
                 seen.erase(victim);
             }
-            seen[h] = {parent, 0, storyNo, 1, false, {}};  // refs 1 = me, ready false = computing
+            seen[h] = {parent, 0, storyNo, 1, false, {}, pages[i]};  // refs 1 = me, ready false = computing
             if (parent != 0) seen[parent].children++;
             return MINE;
         }
+        if (!it->second.is(parent, pages[i])) return NOSPACE;  // STEP 15b: same hash, other text
         if (!it->second.ready) {                     // someone else is computing it
             readyCv.wait(lock);                      // sleep, lock released; re-check on wake
             continue;                                // it may be ready now (or even gone)

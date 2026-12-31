@@ -4,6 +4,7 @@
 #include "httplib.h"
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -120,13 +121,26 @@ $("send").onclick = async () => {
 };
 </script></body></html>)HTML";
 
-int main() {
+// server.exe [port] [cache folder] [pages on disk]     the crash test (step 15c) uses its own
+int main(int argc, char** argv) {
+    const int port = argc > 1 ? atoi(argv[1]) : 8080;
+    const string diskDir = argc > 2 ? argv[2] : DISK_DIR;
+    const int diskPages = argc > 3 ? atoi(argv[3]) : DISK_PAGES;
     httplib::Server server;
     server.set_tcp_nodelay(true);                          // send small pieces right away
     // The library lets two servers share a port. Turn that off, so an old server cannot answer by mistake.
-    server.set_socket_options([](socket_t) {});
-    if (!server.bind_to_port("127.0.0.1", 8080)) {         // checked first: loading the model is slow
-        fprintf(stderr, "error: cannot use port 8080. Is another server still running?\n");
+    // Linux also needs REUSEADDR, or a killed server cannot start again for a minute (found in step 15c).
+    // There it does not allow two servers. On Windows it does, so there we set nothing.
+    server.set_socket_options([](socket_t sock) {
+#ifdef _WIN32
+        (void)sock;
+#else
+        int yes = 1;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#endif
+    });
+    if (!server.bind_to_port("127.0.0.1", port)) {         // checked first: loading the model is slow
+        fprintf(stderr, "error: cannot use port %d. Is another server still running?\n", port);
         return 1;
     }
 
@@ -138,8 +152,9 @@ int main() {
 
     Notebook nb(NOTEBOOK_PAGES);                           // shared by all workers
     // STEP 14b: shared too. The notes only fit this model and this llama.cpp, so both are in the name.
-    DiskStore disk(DISK_DIR, string(MODEL) + " llama.cpp b13735", DISK_PAGES);
-    printf("pages on the SSD: %d of at most %d\n", (int)disk.size(), DISK_PAGES);
+    // v2: pages saved before step 15b may be wrong (two texts with the same hash), so do not use them.
+    DiskStore disk(diskDir, string(MODEL) + " llama.cpp b13735 v2", diskPages);
+    printf("pages on the SSD: %d of at most %d\n", (int)disk.size(), diskPages);
     queue<Job> q;                                          // guarded by m
     bool closed = false;                                   // guarded by m
     mutex m;
@@ -206,7 +221,7 @@ int main() {
             });
     });
 
-    printf("open http://localhost:8080   (Ctrl+C to stop)\n");
+    printf("open http://localhost:%d   (Ctrl+C to stop)\n", port);
     fflush(stdout);
     server.listen_after_bind();                            // runs until the server is stopped
 

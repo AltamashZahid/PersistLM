@@ -97,6 +97,42 @@ void testInUse() {
 }
 
 // Steps 9 and 11b: claim a page, compute it, share its notes
+// STEP 15b: different texts with the same hash must never be mixed up
+void testSameHash() {
+    // 1) The old base 131: these two pages had the same hash
+    Notebook old;
+    old.insert({string("\x01\x83", 2)});
+    CHECK_EQ(old.matchPrefix({string("\x02\x00", 2)}), 0);
+
+    // 2) Thue-Morse: works against every odd base modulo 2^64. b is a with all letters swapped
+    string a, b;
+    for (int i = 0; i < 2048; i++) {
+        int ones = 0;
+        for (int x = i; x; x >>= 1) ones += x & 1;
+        a += ones % 2 ? 'b' : 'a';
+        b += ones % 2 ? 'a' : 'b';
+    }
+    extern unsigned long long addPage(unsigned long long val, const string& s);
+    CHECK_EQ(addPage(0, a) == addPage(0, b), true);         // the hash alone cannot tell them apart
+
+    Notebook nb;
+    nb.insert({a, "x"});
+    CHECK_EQ(nb.matchPrefix({a, "x"}), 2);
+    CHECK_EQ(nb.matchPrefix({b, "x"}), 0);
+    CHECK_EQ(nb.acquire({b, "x"}), 0);
+    CHECK_EQ(nb.claimOrWait({b, "x"}, 0), Notebook::NOSPACE);
+    nb.insert({b, "x", "y"});                               // must not touch the pages of a
+    CHECK_EQ(nb.size(), 2);
+    CHECK_EQ(nb.claimOrWait({a, "x"}, 0), Notebook::HIT);   // a still works
+    CHECK_EQ(nb.release({a, "x"}, 1), 0);
+
+    Notebook busy;                                          // a is still being computed: b must not wait for it
+    CHECK_EQ(busy.claimOrWait({a}, 0), Notebook::MINE);
+    CHECK_EQ(busy.claimOrWait({b}, 0), Notebook::NOSPACE);
+    busy.finish({a}, 0, {1, 2, 3});
+    CHECK_EQ(busy.release({a}, 1), 0);
+}
+
 void testClaim() {
     Notebook nb(10);
     Story dog = {"Dog", "Park"};
@@ -128,6 +164,7 @@ int main() {
         {"evict the right one", testEvictOrder},
         {"never evict in use", testInUse},
         {"claim, finish, abandon", testClaim},
+        {"same hash, other text", testSameHash},
     };
     int bad = 0;
     for (auto& t : tests) {
