@@ -15,6 +15,8 @@ using namespace std;
 const int WORKERS = 4, MODEL_THREADS = 2;   // the fastest setup in step 11c
 const int NOTEBOOK_PAGES = 300;             // about 385 KB each, so about 115 MB when full
 const int MAX_ANSWER = 200;                 // tokens
+const char* MODEL = "qwen2.5-0.5b-instruct-q4_k_m";
+const char* DISK_DIR = "cache";             // STEP 14b: the notes that survive a restart. Safe to delete
 
 // STEP 12c: the box between a worker (puts words in) and one visitor's thread (takes them out).
 // Everything in it is guarded by m.
@@ -35,14 +37,14 @@ struct Job {
 };
 
 // The worker's side: answer the question and put every word in the box.
-static void answerJob(Engine& e, Notebook& nb, const string& prompt, Stream& s) {
+static void answerJob(Engine& e, Notebook& nb, DiskStore& disk, const string& prompt, Stream& s) {
     Result r = ask(e, nb, prompt, MAX_ANSWER, [&](const string& text, const Result& soFar) {
         lock_guard<mutex> lock(s.m);
         if (!s.started) { s.started = true; s.result = soFar; }
         s.text += text;
         s.cv.notify_one();
         return !s.gone;
-    });
+    }, &disk);
     lock_guard<mutex> lock(s.m);
     s.result = r;
     s.finished = true;
@@ -106,8 +108,8 @@ $("send").onclick = async () => {
             if (done) break;
             $("answer").textContent += decoder.decode(value, { stream: true });
         }
-        if (res.ok) $("info").textContent = "reused " + res.headers.get("X-Reused") + " tokens, read " +
-            res.headers.get("X-Read") + ", reading took " + res.headers.get("X-Prefill-Ms") + " ms, first word after " +
+        if (res.ok) $("info").textContent = "from RAM " + (res.headers.get("X-Reused") - res.headers.get("X-From-Disk")) +
+            " tokens, from SSD " + res.headers.get("X-From-Disk") + ", read by the model " + res.headers.get("X-Read") + ", reading took " + res.headers.get("X-Prefill-Ms") + " ms, first word after " +
             first + " s, total " + seconds() + " s";
     } catch (e) {
         if ($("answer").textContent === "thinking...") $("answer").textContent = "";
@@ -127,13 +129,16 @@ int main() {
         return 1;
     }
 
-    llama_model* model = loadModel("models/qwen2.5-0.5b-instruct-q4_k_m.gguf");
+    llama_model* model = loadModel(string("models/") + MODEL + ".gguf");
     if (!model) return 1;
     vector<Engine> desks(WORKERS);                         // one desk per worker
     for (auto& d : desks)
         if (!openDesk(d, model, MODEL_THREADS)) { fprintf(stderr, "error: cannot open a desk\n"); return 1; }
 
     Notebook nb(NOTEBOOK_PAGES);                           // shared by all workers
+    // STEP 14b: shared too. The notes only fit this model and this llama.cpp, so both are in the name.
+    DiskStore disk(DISK_DIR, string(MODEL) + " llama.cpp b13735");
+    printf("pages on the SSD: %d\n", (int)disk.size());
     queue<Job> q;                                          // guarded by m
     bool closed = false;                                   // guarded by m
     mutex m;
@@ -150,7 +155,7 @@ int main() {
                 job = move(q.front());
                 q.pop();
             }
-            answerJob(desks[id], nb, asChat(job.prompt), *job.stream);
+            answerJob(desks[id], nb, disk, asChat(job.prompt), *job.stream);
         }
     };
     vector<thread> workers;
@@ -189,6 +194,7 @@ int main() {
             return;
         }
         res.set_header("X-Reused", to_string(r.reused));
+        res.set_header("X-From-Disk", to_string(r.fromDisk));
         res.set_header("X-Read", to_string(r.read));
         res.set_header("X-Prefill-Ms", to_string((int)r.prefillMs));
         res.set_chunked_content_provider("text/plain; charset=utf-8",

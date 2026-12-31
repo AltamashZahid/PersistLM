@@ -80,7 +80,7 @@ vector<string> promptPages(const Engine& e, const string& prompt) {    // STEP 1
     return makePages(tokenize(e.vocab, prompt));
 }
 
-Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const OnPiece& onPiece) {
+Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const OnPiece& onPiece, DiskStore* disk) {
     Result r;
     vector<llama_token> toks = tokenize(e.vocab, prompt);
     int n = toks.size();
@@ -94,26 +94,39 @@ Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const On
     auto t = Clock::now();
     llama_memory_clear(llama_get_memory(e.ctx), true);     // empty desk
 
-    // 1) every full page: load its notes, or read it and keep its notes
+    // 1) every full page: RAM, then SSD, then the model
+    string prefix;                  // STEP 14b: all pages up to this one = the key on disk
     int held = 0;                   // pages 0..held-1 are pinned by me
     bool ok = true, saving = true;
     for (int i = 0; i < nPages && ok; i++) {
         int pos = i * BLOCK;
+        prefix += pages[i];
         Notebook::Claim c = saving ? nb.claimOrWait(pages, i) : Notebook::NOSPACE;
         if (c == Notebook::HIT) {
             held++;
             if (loadBlock(e, pos, nb.getNotes(pages, i))) { r.reused += BLOCK; continue; }
         }
         if (c == Notebook::NOSPACE) saving = false;        // the rest is read but not kept
+
+        // STEP 14b: not in RAM. If I claimed it, the others wait for me, so the SSD is read only once.
+        vector<uint8_t> notes;
+        if (c != Notebook::HIT && disk && disk->load(prefix, notes) && loadBlock(e, pos, notes)) {
+            r.reused += BLOCK;
+            r.fromDisk += BLOCK;
+            if (c == Notebook::MINE) { nb.finish(pages, i, move(notes)); held++; }
+            continue;
+        }
+
         ok = readTokens(e, &toks[pos], BLOCK, pos);
         r.read += BLOCK;
         r.pagesRead++;
         if (c != Notebook::MINE) continue;
-        vector<uint8_t> notes;
+        notes.clear();
         if (ok) notes = saveBlock(e, pos);
         if (notes.empty()) { nb.abandon(pages, i); saving = false; continue; }
-        nb.finish(pages, i, move(notes));
+        nb.finish(pages, i, notes);                        // first wake the others: they only need RAM
         held++;
+        if (disk) disk->save(prefix, notes);               // STEP 14b: then the slower SSD
     }
     nb.release(pages, held);        // the notes are on the desk now: the shelf copy may go
 

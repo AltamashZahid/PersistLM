@@ -30,7 +30,9 @@ reuse the notes of the first.
 | Q11 | How many workers? | try all, measure | `llm_notebook.cpp` |
 | Q12 | Give each visitor their own answer | one box per job | `server.cpp` |
 | Q13 | Send words as they are written | producer and consumer again | `answerJob`, `sendNext` |
-| Q14 | Survive a restart | key-value store on disk | `DiskStore` |
+| Q14 | Store that survives a restart | key-value store on disk | `DiskStore` |
+| Q15 | Is the SSD worth it? | measure both | `ssd_test.cpp` |
+| Q16 | RAM, then SSD, then model | two-level cache | `ask` |
 
 ---
 
@@ -239,7 +241,7 @@ A flag `gone` tells the worker to stop.
 
 **Known limit:** with 4 long answers running, the 5th visitor waits for a free worker.
 
-## Q14. Survive a restart
+## Q14. Store that survives a restart
 
 **Problem:** Two operations: `save(prefix, notes)` and `load(prefix)`. `load` must still work after the
 program is closed and opened again, and must **never** return wrong notes. "Not found" is always allowed.
@@ -259,7 +261,42 @@ value = [prefix length][prefix][notes]
 
 **Trap:** `prefix` is **all** pages up to this one, not only this page. Same reason as Q1.
 
-**Not done yet:** the server does not use it. That is Q16.
+## Q15. Is the SSD worth it?
+
+**Problem:** From what length is loading notes from the SSD faster than letting the model read again?
+
+**Idea:** time both, for 1 to 32 pages. The answers must be the same.
+
+| tokens | model reads | from SSD | SSD wins by |
+|---|---|---|---|
+| 33 | 262 ms | 39 ms | 6.7x |
+| 129 | 935 ms | 54 ms | 17.4x |
+| 1025 | 8873 ms | 183 ms | 48.5x |
+
+**Trap:** right after saving, the system still has the file in RAM. It must be dropped from RAM first,
+or we time the RAM and not the SSD.
+
+## Q16. RAM, then SSD, then model
+
+**Problem:** The server may stop at any time. For each page, find the notes in the fastest place, and
+give the same answer as before.
+
+```
+first time          ->  the model reads,  saved in RAM and on the SSD
+again               ->  from RAM
+--- server killed, started again, RAM is empty ---
+again               ->  from SSD, copied to RAM
+again               ->  from RAM
+```
+
+**Idea:** only the worker that got `MINE` (Q8) goes to the SSD. The others wait for RAM, so each page
+is loaded from the SSD once.
+
+**Traps:**
+- Call `finish` first and save to the SSD after. The others only need RAM.
+- Notes only fit the same model and the same llama.cpp version, so both are in the key.
+
+**Not saved in a power cut:** the newest pages, because `sync_writes` is off. The model reads them again.
 
 ---
 
@@ -267,8 +304,6 @@ value = [prefix length][prefix][notes]
 
 | # | Question |
 |---|---|
-| Q15 | From what length is loading notes from the SSD faster than reading again? |
-| Q16 | Look in RAM, then on the SSD, then ask the model |
 | Q17 | Keep the disk under a size limit |
 | Q18 | Crash it, damage it, overload it: are the answers still right? |
 
