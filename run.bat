@@ -7,7 +7,7 @@ set "L=third_party\llama.cpp"
 set "B=build\llama"
 
 echo Building...
-g++ -std=c++17 -O2 -I%L%\include -I%L%\ggml\include src\llm_notebook.cpp src\notebook.cpp %B%\src\libllama.a %B%\ggml\src\ggml.a %B%\ggml\src\ggml-cpu.a %B%\ggml\src\ggml-base.a -fopenmp -static -o llm_notebook.exe > build\results.txt 2>&1
+g++ -std=c++17 -O2 -I%L%\include -I%L%\ggml\include src\llm_notebook.cpp src\engine.cpp src\notebook.cpp %B%\src\libllama.a %B%\ggml\src\ggml.a %B%\ggml\src\ggml-cpu.a %B%\ggml\src\ggml-base.a -fopenmp -static -o llm_notebook.exe > build\results.txt 2>&1
 if errorlevel 1 (
     echo BUILD FAILED
     type build\results.txt
