@@ -4,6 +4,7 @@
 // The desk = the model's own KV cache. The shelf = the Notebook.
 #include "llama.h"
 #include "notebook.h"
+#include <functional>
 #include <string>
 
 // One desk. A desk may be used by only one thread at a time.
@@ -29,5 +30,8 @@ void freeModel(llama_model* model);
 bool openDesk(Engine& e, llama_model* model, int modelThreads); // all desks share one model
 void closeDesk(Engine& e);
 
+// STEP 12c: called after every new token with its text and the result so far. false = stop writing.
+using OnPiece = std::function<bool(const std::string& text, const Result& soFar)>;
+
 // Answer one prompt, reusing every page the Notebook already has.
-Result ask(Engine& e, Notebook& nb, const std::string& prompt, int nPredict = 32);
+Result ask(Engine& e, Notebook& nb, const std::string& prompt, int nPredict = 32, const OnPiece& onPiece = nullptr);

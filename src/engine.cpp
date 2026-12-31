@@ -76,7 +76,7 @@ static vector<string> makePages(const vector<llama_token>& toks) {
     return pages;
 }
 
-Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict) {
+Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const OnPiece& onPiece) {
     Result r;
     vector<llama_token> toks = tokenize(e.vocab, prompt);
     int n = toks.size();
@@ -124,7 +124,9 @@ Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict) {
     for (int i = 0; i < nPredict; i++) {
         llama_token next = llama_sampler_sample(e.smpl, e.ctx, -1);
         if (llama_vocab_is_eog(e.vocab, next)) break;
-        r.answer += piece(e.vocab, next);
+        string text = piece(e.vocab, next);
+        r.answer += text;
+        if (onPiece && !onPiece(text, r)) break;           // STEP 12c: the visitor left
         if (!readTokens(e, &next, 1, n + i)) { fprintf(stderr, "error: decode failed\n"); return r; }
     }
     r.ok = true;

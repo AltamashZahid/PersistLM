@@ -1,10 +1,10 @@
-// STEP 12b: ask the real model from a browser.
-// visitor -> /ask -> queue -> 4 workers -> model -> the answer goes back to that visitor
+// STEP 12: ask the real model from a browser, and see the words as they are written.
+// visitor -> /ask -> queue -> 4 workers -> model -> the answer goes back to that visitor, piece by piece
 #include "engine.h"
 #include "httplib.h"
 #include <condition_variable>
 #include <cstdio>
-#include <future>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -16,11 +16,57 @@ const int WORKERS = 4, MODEL_THREADS = 2;   // the fastest setup in step 11c
 const int NOTEBOOK_PAGES = 300;             // about 385 KB each, so about 115 MB when full
 const int MAX_ANSWER = 200;                 // tokens
 
-// One visitor's question. done = the promise that carries the answer back to that visitor.
+// STEP 12c: the box between a worker (puts words in) and one visitor's thread (takes them out).
+// Everything in it is guarded by m.
+struct Stream {
+    mutex m;
+    condition_variable cv;
+    string text;                // written but not sent yet
+    Result result;              // reused, read and time are known from the first word on
+    bool started = false;       // the first word is here
+    bool finished = false;      // the worker is done
+    bool gone = false;          // the visitor left: stop writing
+};
+
+// One visitor's question. Both sides share the box: either one may leave first.
 struct Job {
     string prompt;
-    promise<Result> done;
+    shared_ptr<Stream> stream;
 };
+
+// The worker's side: answer the question and put every word in the box.
+static void answerJob(Engine& e, Notebook& nb, const string& prompt, Stream& s) {
+    Result r = ask(e, nb, prompt, MAX_ANSWER, [&](const string& text, const Result& soFar) {
+        lock_guard<mutex> lock(s.m);
+        if (!s.started) { s.started = true; s.result = soFar; }
+        s.text += text;
+        s.cv.notify_one();
+        return !s.gone;
+    });
+    lock_guard<mutex> lock(s.m);
+    s.result = r;
+    s.finished = true;
+    s.cv.notify_one();
+}
+
+// The visitor's side: send one piece. The library calls this again and again until it is done.
+static bool sendNext(Stream& s, httplib::DataSink& sink) {
+    string text;
+    bool finished, ok;
+    {
+        unique_lock<mutex> lock(s.m);
+        s.cv.wait(lock, [&] { return !s.text.empty() || s.finished; });
+        text = move(s.text);
+        s.text.clear();
+        finished = s.finished;
+        ok = s.result.ok;
+    }                                                      // unlocked: sending can be slow
+    if (!text.empty() && !sink.write(text.data(), text.size())) return false;   // the visitor left
+    if (!finished) return true;
+    if (!ok) return false;                                 // failed halfway: do not pretend it is complete
+    sink.done();
+    return true;
+}
 
 // The model was trained on chats written in this form. Without it, it just continues your text.
 static string asChat(const string& question) {
@@ -50,12 +96,22 @@ $("send").onclick = async () => {
     try {
         const start = performance.now();
         const res = await fetch("/ask", { method: "POST", body: $("prompt").value });
-        $("answer").textContent = await res.text();
-        const seconds = ((performance.now() - start) / 1000).toFixed(1);
+        const seconds = () => ((performance.now() - start) / 1000).toFixed(1);
+        const first = seconds();
+        $("answer").textContent = "";
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();                 // stream: a letter can be split over two pieces
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            $("answer").textContent += decoder.decode(value, { stream: true });
+        }
         if (res.ok) $("info").textContent = "reused " + res.headers.get("X-Reused") + " tokens, read " +
-            res.headers.get("X-Read") + ", reading took " + res.headers.get("X-Prefill-Ms") + " ms, total " + seconds + " s";
+            res.headers.get("X-Read") + ", reading took " + res.headers.get("X-Prefill-Ms") + " ms, first word after " +
+            first + " s, total " + seconds() + " s";
     } catch (e) {
-        $("answer").textContent = "cannot reach the server";
+        if ($("answer").textContent === "thinking...") $("answer").textContent = "";
+        $("info").textContent = "lost the connection to the server";
     }
     $("send").disabled = false;
 };
@@ -63,6 +119,7 @@ $("send").onclick = async () => {
 
 int main() {
     httplib::Server server;
+    server.set_tcp_nodelay(true);                          // send small pieces right away
     // The library lets two servers share a port. Turn that off, so an old server cannot answer by mistake.
     server.set_socket_options([](socket_t) {});
     if (!server.bind_to_port("127.0.0.1", 8080)) {         // checked first: loading the model is slow
@@ -82,7 +139,7 @@ int main() {
     mutex m;
     condition_variable cv;
 
-    // the same worker loop as before. New: the answer goes into the job's promise.
+    // the same worker loop as before. New: the words go into the job's box.
     auto work = [&](int id) {
         while (true) {
             Job job;
@@ -93,7 +150,7 @@ int main() {
                 job = move(q.front());
                 q.pop();
             }
-            job.done.set_value(ask(desks[id], nb, asChat(job.prompt), MAX_ANSWER));
+            answerJob(desks[id], nb, asChat(job.prompt), *job.stream);
         }
     };
     vector<thread> workers;
@@ -110,17 +167,23 @@ int main() {
             res.set_content("Please type a question.", "text/plain");
             return;
         }
-        Job job;
-        job.prompt = req.body;
-        future<Result> answer = job.done.get_future();     // keep the token before giving the job away
+        auto s = make_shared<Stream>();
         {
             lock_guard<mutex> lock(m);
-            q.push(move(job));
+            q.push({req.body, s});
         }
         cv.notify_one();
 
-        Result r = answer.get();                           // wait here until a worker is done
-        if (!r.ok) {
+        // Wait for the first word. After it is sent, it is too late to report an error.
+        Result r;
+        bool failed;
+        {
+            unique_lock<mutex> lock(s->m);
+            s->cv.wait(lock, [&] { return s->started || s->finished; });
+            r = s->result;
+            failed = s->finished && !r.ok;
+        }
+        if (failed) {
             res.status = 500;
             res.set_content("Could not answer. The question may be too long.", "text/plain");
             return;
@@ -128,7 +191,12 @@ int main() {
         res.set_header("X-Reused", to_string(r.reused));
         res.set_header("X-Read", to_string(r.read));
         res.set_header("X-Prefill-Ms", to_string((int)r.prefillMs));
-        res.set_content(r.answer, "text/plain; charset=utf-8");
+        res.set_chunked_content_provider("text/plain; charset=utf-8",
+            [s](size_t, httplib::DataSink& sink) { return sendNext(*s, sink); },
+            [s](bool) {                                    // the reply is over, or the visitor left
+                lock_guard<mutex> lock(s->m);
+                s->gone = true;
+            });
     });
 
     printf("open http://localhost:8080   (Ctrl+C to stop)\n");
