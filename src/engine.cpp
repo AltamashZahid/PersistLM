@@ -22,14 +22,14 @@ static void fillBatch(llama_batch_ext* batch, const llama_token* toks, int n, ll
     llama_batch_ext_set_output_logits(batch, n - 1, true);
 }
 
-static string piece(const llama_vocab* vocab, llama_token t) {
+string piece(const llama_vocab* vocab, llama_token t) {
     char buf[128];
     int n = llama_token_to_piece(vocab, t, buf, sizeof(buf), 0, true);
     return n < 0 ? string() : string(buf, n);
 }
 
 // Cut text into tokens (the pages). The first call has no buffer and returns -count.
-static vector<llama_token> tokenize(const llama_vocab* vocab, const string& text) {
+vector<llama_token> tokenize(const llama_vocab* vocab, const string& text) {
     int n = -llama_tokenize(vocab, text.c_str(), text.size(), nullptr, 0, true, true);
     vector<llama_token> toks(n);
     llama_tokenize(vocab, text.c_str(), text.size(), toks.data(), toks.size(), true, true);
@@ -37,27 +37,26 @@ static vector<llama_token> tokenize(const llama_vocab* vocab, const string& text
 }
 
 // Tokens are always read in fixed blocks, so the answer is the same with and without reuse (see 11a).
-const int BLOCK = 32;
 const llama_seq_id DESK = 0;        // the prompt being answered
 const llama_seq_id SPARE = 1;       // llama.cpp saves only whole sequences: we copy one block here first
 
 // desk -> shelf: the notes of the block that starts at token pos
-static vector<uint8_t> saveBlock(Engine& e, int pos) {
-    llama_memory_t mem = llama_get_memory(e.ctx);
-    llama_memory_seq_cp(mem, DESK, SPARE, pos, pos + BLOCK);
-    vector<uint8_t> notes(llama_state_seq_get_size(e.ctx, SPARE));
-    size_t got = llama_state_seq_get_data(e.ctx, notes.data(), notes.size(), SPARE);
-    llama_memory_seq_rm(mem, SPARE, -1, -1);
+vector<uint8_t> saveBlock(llama_context* ctx, llama_seq_id seq, llama_seq_id spare, int pos) {
+    llama_memory_t mem = llama_get_memory(ctx);
+    llama_memory_seq_cp(mem, seq, spare, pos, pos + BLOCK);
+    vector<uint8_t> notes(llama_state_seq_get_size(ctx, spare));
+    size_t got = llama_state_seq_get_data(ctx, notes.data(), notes.size(), spare);
+    llama_memory_seq_rm(mem, spare, -1, -1);
     notes.resize(got);              // empty = failed
     return notes;
 }
 
 // shelf -> desk
-static bool loadBlock(Engine& e, int pos, const vector<uint8_t>& notes) {
-    llama_memory_t mem = llama_get_memory(e.ctx);
-    bool ok = !notes.empty() && llama_state_seq_set_data(e.ctx, notes.data(), notes.size(), SPARE) > 0;
-    if (ok) llama_memory_seq_cp(mem, SPARE, DESK, pos, pos + BLOCK);
-    llama_memory_seq_rm(mem, SPARE, -1, -1);
+bool loadBlock(llama_context* ctx, llama_seq_id seq, llama_seq_id spare, int pos, const vector<uint8_t>& notes) {
+    llama_memory_t mem = llama_get_memory(ctx);
+    bool ok = !notes.empty() && llama_state_seq_set_data(ctx, notes.data(), notes.size(), spare) > 0;
+    if (ok) llama_memory_seq_cp(mem, spare, seq, pos, pos + BLOCK);
+    llama_memory_seq_rm(mem, spare, -1, -1);
     return ok;
 }
 
@@ -69,7 +68,7 @@ static bool readTokens(Engine& e, const llama_token* toks, int count, int pos) {
 
 // Cut the prompt into pages for the Notebook: full blocks only.
 // At least one token is left over: the guess for the next word comes out only when a token is read.
-static vector<string> makePages(const vector<llama_token>& toks) {
+vector<string> makePages(const vector<llama_token>& toks) {
     vector<string> pages;
     for (size_t p = 0; p + BLOCK < toks.size(); p += BLOCK)
         pages.push_back(string((const char*)&toks[p], BLOCK * sizeof(llama_token)));
@@ -106,13 +105,13 @@ Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const On
         Notebook::Claim c = saving ? nb.claimOrWait(pages, i) : Notebook::NOSPACE;
         if (c == Notebook::HIT) {
             held++;
-            if (loadBlock(e, pos, nb.getNotes(pages, i))) { r.reused += BLOCK; continue; }
+            if (loadBlock(e.ctx, DESK, SPARE, pos, nb.getNotes(pages, i))) { r.reused += BLOCK; continue; }
         }
         if (c == Notebook::NOSPACE) saving = false;        // the rest is read but not kept
 
         // STEP 14b: not in RAM. If I claimed it, the others wait for me, so the SSD is read only once.
         vector<uint8_t> notes;
-        if (c != Notebook::HIT && disk && disk->load(prefix, notes) && loadBlock(e, pos, notes)) {
+        if (c != Notebook::HIT && disk && disk->load(prefix, notes) && loadBlock(e.ctx, DESK, SPARE, pos, notes)) {
             r.reused += BLOCK;
             r.fromDisk += BLOCK;
             if (c == Notebook::MINE) { nb.finish(pages, i, move(notes)); held++; }
@@ -124,7 +123,7 @@ Result ask(Engine& e, Notebook& nb, const string& prompt, int nPredict, const On
         r.pagesRead++;
         if (c != Notebook::MINE) continue;
         notes.clear();
-        if (ok) notes = saveBlock(e, pos);
+        if (ok) notes = saveBlock(e.ctx, DESK, SPARE, pos);
         if (notes.empty()) { nb.abandon(pages, i); saving = false; continue; }
         nb.finish(pages, i, notes);                        // first wake the others: they only need RAM
         held++;

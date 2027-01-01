@@ -21,6 +21,7 @@ using namespace std;
 const string CACHE = "build/crash_cache";
 const int DISK_PAGES = 12;          // all questions together need 20, so the server keeps erasing and saving
 const int CLIENTS = 4;
+const string EXACT = " 300 1";      // pages in RAM, and exact mode: when people share a model step, other words can be right too
 
 // 4 texts, 2 questions about each, so questions also share pages
 static vector<string> makeQuestions() {
@@ -62,7 +63,7 @@ int main(int argc, char** argv) {
     fflush(stdout);
     for (const string& q : questions) {
         Server s;
-        if (!s.start(exe, port + " build/no/disk") || !waitReady(s)) { fprintf(stderr, "error: the server does not start, see %s\n", LOG.c_str()); return 1; }
+        if (!s.start(exe, port + " build/no/disk 0" + EXACT) || !waitReady(s)) { fprintf(stderr, "error: the server does not start, see %s\n", LOG.c_str()); return 1; }
         Reply r = askServer(q);
         s.kill();
         if (!r.complete) { fprintf(stderr, "error: no answer\n"); return 1; }
@@ -75,7 +76,7 @@ int main(int argc, char** argv) {
     mt19937 rnd(seed);
     for (int k = 1; k <= rounds; k++) {
         Server s;
-        if (!s.start(exe, port + " " + CACHE + " " + to_string(DISK_PAGES))) { noStart++; break; }
+        if (!s.start(exe, port + " " + CACHE + " " + to_string(DISK_PAGES) + EXACT)) { noStart++; break; }
         if (k % 5 == 0) {                           // sometimes: kill it while it is still starting
             sleepMs(rnd() % 1500);
             s.kill();
@@ -107,7 +108,7 @@ int main(int argc, char** argv) {
 
     // 3) one last normal start
     Server last;
-    bool ok = last.start(exe, port + " " + CACHE + " " + to_string(DISK_PAGES)) && waitReady(last);
+    bool ok = last.start(exe, port + " " + CACHE + " " + to_string(DISK_PAGES) + EXACT) && waitReady(last);
     if (!ok) noStart++;
     for (size_t i = 0; ok && i < questions.size(); i++) {
         Reply r = askServer(questions[i]);

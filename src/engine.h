@@ -33,6 +33,15 @@ void freeModel(llama_model* model);
 bool openDesk(Engine& e, llama_model* model, int modelThreads); // all desks share one model
 void closeDesk(Engine& e);
 
+// Small pieces that ask() and the Batcher (batcher.h) share
+const int BLOCK = 32;                                           // tokens in one page
+std::vector<llama_token> tokenize(const llama_vocab* vocab, const std::string& text);
+std::vector<std::string> makePages(const std::vector<llama_token>& toks);
+std::string piece(const llama_vocab* vocab, llama_token t);
+// The notes of one page, out of or into sequence seq. spare = an empty sequence used on the way.
+std::vector<uint8_t> saveBlock(llama_context* ctx, llama_seq_id seq, llama_seq_id spare, int pos);
+bool loadBlock(llama_context* ctx, llama_seq_id seq, llama_seq_id spare, int pos, const std::vector<uint8_t>& notes);
+
 // STEP 13: the pages ask() will use for this prompt (full blocks only)
 std::vector<std::string> promptPages(const Engine& e, const std::string& prompt);
 

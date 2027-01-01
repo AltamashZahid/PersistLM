@@ -9,7 +9,7 @@
 #include <vector>
 using namespace std;
 
-const int PLACES = 4 + 12;          // WORKERS + MAX_WAITING in server.cpp
+const int PLACES = 8 + 12;          // SEATS + MAX_WAITING in server.cpp
 int failed = 0;
 
 #define CHECK(x) do { if (!(x)) { printf("  FAILED line %d: %s\n", __LINE__, #x); failed++; } } while (0)

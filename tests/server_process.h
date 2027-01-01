@@ -77,6 +77,7 @@ struct Reply {
     bool complete = false;          // 200, and nothing is missing
     int reused = 0, fromDisk = 0, read = 0;     // tokens
     double firstMs = 0, totalMs = 0;            // until the first word, until the last
+    int words = 0;                  // pieces that arrived, about one per word of the model
     std::string text;
 };
 
@@ -89,6 +90,7 @@ static Reply askServer(const std::string& question, int timeoutMs = 300000) {
     auto r = c.Post("/ask", httplib::Headers{}, question, "text/plain", [&](const char* data, size_t n) {
         if (out.text.empty()) out.firstMs = ms();
         out.text.append(data, n);
+        out.words++;
         return true;
     });
     out.totalMs = ms();

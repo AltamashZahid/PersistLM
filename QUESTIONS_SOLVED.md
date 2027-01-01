@@ -39,6 +39,8 @@ reuse the notes of the first.
 | Q20 | Kill it at random moments | random testing against known answers | `crash_test.cpp` |
 | Q21 | Too many visitors | bounded queue | `server.cpp`, `overload_test.cpp` |
 | Q22 | How much does it help? | measure against no cache | `bench.cpp` |
+| Q23 | K seats, one word per step | simulation with a queue | `Batcher::step` |
+| Q24 | One table for everybody | batching, fair turns | `batcher.cpp` |
 
 ---
 
@@ -245,7 +247,7 @@ A flag `gone` tells the worker to stop.
 - Do not hold the lock while sending: a slow visitor would block the worker.
 - Either side may leave first, so both share the box (`shared_ptr`).
 
-**Known limit:** with 4 long answers running, the 5th visitor waits for a free worker.
+**Known limit then:** with 4 long answers running, the 5th visitor waited for a free worker. Q24 fixes this.
 
 ## Q14. Store that survives a restart
 
@@ -396,9 +398,9 @@ repeat:
 
 ## Q21. Too many visitors
 
-**Problem:** 4 workers, and 50 people ask at the same moment. Nobody may wait for minutes without a word.
+**Problem:** 8 seats, and 50 people ask at the same moment. Nobody may wait for minutes without a word.
 
-**Idea:** a queue with a limit. 4 are being answered and 12 may wait. Number 17 gets error 503:
+**Idea:** a queue with a limit. 8 are being answered and 12 may wait. Number 21 gets error 503:
 "The server is busy", at once.
 
 **Traps:**
@@ -419,12 +421,80 @@ The answers must be the same.
 
 **Trap:** showing only case A would be cheating. Case B shows what the cache costs when it is useless.
 
+## Q23. K seats, one word per step
+
+**Problem:** There are K seats, and person i needs `len[i]` words. They sit down in order. In each step
+everyone seated gets one word, and whoever is done leaves. Print the step at which each person finishes.
+
+```
+K = 2,  A needs 3,  B needs 1,  C needs 2
+step 1:  A B     B is done
+step 2:  A C     C took the seat at once
+step 3:  A C     both are done            ->  3 1 3
+```
+
+**Idea:** simulate it. Before every step, fill the empty seats.
+
+```cpp
+vector<int> finishStep(int K, const vector<int>& len) {
+    int n = len.size(), next = 0, done = 0;
+    vector<int> left = len, answer(n), seated;
+    for (int step = 1; done < n; step++) {
+        while ((int)seated.size() < K && next < n) seated.push_back(next++);   // fill the seats
+        vector<int> stay;
+        for (int p : seated) {                                                 // one word for everybody
+            if (--left[p] == 0) { answer[p] = step; done++; }
+            else stay.push_back(p);
+        }
+        seated = stay;
+    }
+    return answer;
+}
+```
+
+**Trap:** waiting until the whole group is done before the next people sit down. Then C needs until step 5.
+Not waiting is what makes the batching *continuous*.
+
+**Another way:** a min-heap with the step at which each seat becomes free: O(N log K), however long the answers are.
+
+## Q24. One table for everybody
+
+**Problem:** Q23 with the real model. One model step can write the next word of many people, and costs much
+less than one step for each. But new people must first *read* their question, which is slow.
+
+**Idea:** one thread, one loop. It replaces the 4 workers.
+```
+loop:
+    free seats?  the next people from the queue sit down
+    the oldest reader gets their known pages, and reads at most ONE new page
+    everybody who is writing gets one word, in one model step
+```
+
+**Why only one page?** While the model reads, nobody gets a word. One page is a short pause, a whole
+long question would be a pause of seconds for everybody.
+
+**Result** (Linux, 4 cores, 8 long answers at once):
+
+| | words per second, together | a new visitor's first word |
+|---|---|---|
+| 4 workers | about 73 | 10.2 s |
+| one table | 138 | 0.12 s |
+
+**Traps:**
+- People who share a step can get slightly different numbers (rounding), and then other words. So pages are
+  always read alone: the saved notes stay exact. The crash test uses an exact mode with one step per person.
+- Take the words of all people first, and only then let people leave.
+- A visitor who left must give the seat back, also while still reading.
+
+**What happened to Q8?** With one thread, two people never compute the same page at the same moment.
+`claimOrWait` still works, but in the server nobody waits in it any more.
+
 ---
 
 ## Known limits
 
-- One question per worker. With 4 long answers running, the 5th visitor waits. Real servers mix many
-  questions in one model step (continuous batching).
+- Reading is one page at a time, for one person at a time. Real servers read pages of several people together.
+- When people share a model step, the words can differ from the words when asked alone (Q24).
 - CPU only.
 - A power cut is not tested, and may lose the newest pages.
 - One damaged byte on the SSD throws away the whole cache.

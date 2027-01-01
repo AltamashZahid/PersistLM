@@ -1,7 +1,8 @@
 // STEP 16a: how much does the cache help? Real server, 4 visitors at the same time.
 //   A) many questions about ONE long text: the case the cache is made for
 //   B) every question about ANOTHER text: nothing to share, so here we see what the cache costs
-// Prints a table for the README, and checks that every answer is the same as without the cache.
+//   C) 8 long answers at the same time: one model step for everybody (continuous batching) against one step each
+// Prints tables for the README.
 // Run: .\bench.bat            Or: bench <server> [questions]
 #include "server_process.h"
 #include <algorithm>
@@ -70,6 +71,30 @@ static void startServer(Server& s, const string& exe, const string& args) {
     exit(1);
 }
 
+// 8 people want long answers. A 9th one comes a moment later: how long until their first word?
+static void longAnswers(const char* name, const string& exe, const string& args) {
+    const char* about[] = {"a dog", "the sea", "a robot", "a king", "the moon", "a train", "a river", "a teacher"};
+    Server s;
+    startServer(s, exe, args);
+    vector<Reply> replies(8);
+    vector<thread> t;
+    auto start = chrono::steady_clock::now();
+    for (int i = 0; i < 8; i++) t.push_back(thread([&, i] { replies[i] = askServer(string("Write a very long story about ") + about[i] + "."); }));
+    sleepMs(1500);
+    Reply late = askServer("What is the capital of France? One word.");
+    for (auto& x : t) x.join();
+    double seconds = chrono::duration<double>(chrono::steady_clock::now() - start).count();
+    s.kill();
+    int words = 0;
+    for (auto& r : replies) {
+        if (!r.complete) failed++;
+        words += r.words;
+    }
+    if (!late.complete) failed++;
+    printf("| %-34s | %6.1f s | %6.1f | %6.2f s |\n", name, seconds, words / seconds, late.firstMs / 1000);
+    fflush(stdout);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) { fprintf(stderr, "usage: bench <server> [questions]\n"); return 2; }
     const string exe = argv[1];
@@ -108,6 +133,12 @@ int main(int argc, char** argv) {
     { Server s; startServer(s, exe, cache);   run("cache, empty at the start", own, rightOwn); s.kill(); }
     filesystem::remove_all(CACHE);
 
-    printf("\nanswers different from \"no cache\": %d   (must be 0)\nfailed questions: %d   (must be 0)\n", different, failed);
-    return different || failed ? 1 : 0;
+    printf("\n| C) 8 long answers at the same time | all done | words per second, together | a new visitor's first word |\n|---|---|---|---|\n");
+    longAnswers("one model step per person", exe, noCache + " 1");
+    longAnswers("one model step for everybody", exe, noCache + " 0");
+
+    // People who share a model step can get other words than without the cache: rounding, not wrong notes.
+    // That the notes are exact is checked by the crash test, in exact mode.
+    printf("\nanswers in A and B with other words than \"no cache\": %d\nfailed questions: %d   (must be 0)\n", different, failed);
+    return failed ? 1 : 0;
 }
