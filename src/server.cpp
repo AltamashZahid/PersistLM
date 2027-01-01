@@ -128,7 +128,7 @@ $("send").onclick = async () => {
 };
 </script></body></html>)HTML";
 
-// server.exe [port] [cache folder] [pages on disk] [pages in RAM] [exact]     used by the tests
+// server.exe [port] [cache folder] [pages on disk] [pages in RAM] [exact] [threads]     used by the tests
 // 0 pages = no cache. exact 1 = one model step per person: slower, but always the same words (see batcher.h).
 int main(int argc, char** argv) {
     const int port = argc > 1 ? atoi(argv[1]) : 8080;
@@ -136,7 +136,8 @@ int main(int argc, char** argv) {
     const int diskPages = argc > 3 ? atoi(argv[3]) : DISK_PAGES;
     const int ramPages = argc > 4 ? atoi(argv[4]) : NOTEBOOK_PAGES;
     const bool exact = argc > 5 && atoi(argv[5]) == 1;
-    const int threads = max(4, min(8, (int)thread::hardware_concurrency() / 2));    // for the model
+    int threads = max(4, min(8, (int)thread::hardware_concurrency() / 2));          // for the model
+    if (argc > 6) threads = max(1, atoi(argv[6]));         // to find the best number: bench.bat threads
     httplib::Server server;
     // STEP 15d: every visitor needs a thread while waiting. Some are left over, to tell the others "busy".
     server.new_task_queue = [] { return new httplib::ThreadPool(SEATS + MAX_WAITING + 8, 128); };

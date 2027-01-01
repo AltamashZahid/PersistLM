@@ -55,7 +55,6 @@ bool Batcher::run() { return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch
 void Batcher::sit(Order order) {
     unique_ptr<Person> p(new Person);
     p->order = move(order);
-    p->arrived = arrivals++;
     p->toks = tokenize(vocab, p->order.prompt);
     int n = p->toks.size();
     if (n == 0 || n + p->order.nPredict + BLOCK > SEAT_TOKENS) {
@@ -66,6 +65,10 @@ void Batcher::sit(Order order) {
     p->pages = makePages(p->toks);
     string prefix;
     for (auto& page : p->pages) { prefix += page; p->prefixes.push_back(prefix); }
+    // STEP 18: who reads next? The smallest "pages left - turns waited". Each turn lowers it by 1 for everybody:
+    // the reader has one page less, the others waited one turn more. So the order never changes, and one fixed
+    // number is enough. Short questions go first, but a long one is overtaken only by people who come in time.
+    p->due = turn + (long long)p->pages.size() - nb.matchPrefix(p->pages);     // pages in RAM cost no turn
     for (auto& seat : seats) if (!seat) { seat = move(p); return; }
 }
 
@@ -79,9 +82,9 @@ void Batcher::step() {
     for (int i = 0; i < (int)seats.size(); i++) {
         if (!seats[i]) continue;
         if (seats[i]->writing) writers.push_back(i);
-        else if (reader < 0 || seats[i]->arrived < seats[reader]->arrived) reader = i;
+        else if (reader < 0 || seats[i]->due < seats[reader]->due) reader = i;
     }
-    if (reader >= 0) readSome(reader);
+    if (reader >= 0) { readSome(reader); turn++; }
     if (exact) for (int w : writers) writeOne({w});
     else if (!writers.empty()) writeOne(writers);
 }

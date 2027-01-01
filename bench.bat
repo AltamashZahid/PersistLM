@@ -1,6 +1,7 @@
 @echo off
 rem STEP 16a: how much does the cache help? The table is also saved in build\bench_results.txt
 rem Stop your own server first and close heavy programs, or the times are wrong.   bench.bat [questions]
+rem bench.bat threads   only looks for the best number of model threads
 setlocal
 cd /d "%~dp0"
 call build_server.bat build\test_server.exe

@@ -41,6 +41,7 @@ reuse the notes of the first.
 | Q22 | How much does it help? | measure against no cache | `bench.cpp` |
 | Q23 | K seats, one word per step | simulation with a queue | `Batcher::step` |
 | Q24 | One table for everybody | batching, fair turns | `batcher.cpp` |
+| Q25 | Who reads next? | shortest job first without starvation | `Batcher::sit` |
 
 ---
 
@@ -466,7 +467,7 @@ less than one step for each. But new people must first *read* their question, wh
 ```
 loop:
     free seats?  the next people from the queue sit down
-    the oldest reader gets their known pages, and reads at most ONE new page
+    one reader (Q25) gets their known pages, and reads at most ONE new page
     everybody who is writing gets one word, in one model step
 ```
 
@@ -488,6 +489,36 @@ long question would be a pause of seconds for everybody.
 
 **What happened to Q8?** With one thread, two people never compute the same page at the same moment.
 `claimOrWait` still works, but in the server nobody waits in it any more.
+
+## Q25. Who reads next?
+
+**Problem:** Several people are still reading, and only one page is read per turn. Person i has `p[i]` pages.
+People arrive at any time. Short questions should be quick, but a long one must always finish.
+
+| Rule | Problem |
+|---|---|
+| first come, first served | 2 pages wait behind 50 |
+| fewest pages left | 50 pages wait forever if short ones keep coming (starvation) |
+| **pages left - turns waited** | both are fine |
+
+**The trick:** each turn lowers everybody's score by 1. The reader has one page less, the others waited one
+turn more. So the order never changes, and one fixed number is enough: `due = turn of arrival + pages`.
+The smallest reads next.
+
+```
+L: arrives at turn 0  with 50 pages  ->  due 50
+S: arrives at turn 10 with 2 pages   ->  due 12     S goes first
+S: arrives at turn 60 with 2 pages   ->  due 62     L goes first: nobody can overtake it any more
+```
+
+**Result** (Linux, time to the first word):
+
+| | before | now |
+|---|---|---|
+| a short question behind a long one | 8.0 s | 0.6 s |
+| a long one among many short ones | 9.4 s | 13.0 s |
+
+**The price:** long questions are slower. Pages already in RAM cost no turn, so they are not counted.
 
 ---
 

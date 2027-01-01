@@ -27,12 +27,12 @@ public:
     int freeSeats() const;
     bool busy() const { return freeSeats() < (int)seats.size(); }
     void sit(Order order);      // needs a free seat
-    void step();                // read one page for the oldest reader, then one word for every writer
+    void step();                // read one page for one reader, then one word for every writer
 
 private:
     struct Person {
         Order order;
-        long long arrived = 0;                      // small = came first
+        long long due = 0;                          // STEP 18: the smallest reads next
         std::vector<llama_token> toks;
         std::vector<std::string> pages, prefixes;   // prefixes[i] = pages 0..i, the key on disk
         int page = 0;                               // the next page to get
@@ -44,7 +44,7 @@ private:
         Result r;
     };
     std::vector<std::unique_ptr<Person>> seats;     // empty = free. The seat number is also the sequence number
-    long long arrivals = 0;
+    long long turn = 0;                             // pages read so far, by anybody
 
     Notebook& nb;
     DiskStore* disk;
