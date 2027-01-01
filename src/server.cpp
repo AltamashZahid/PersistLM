@@ -18,6 +18,7 @@ using namespace std;
 
 const int SEATS = 8;                        // STEP 17: people answered at the same time, all in one model step
 const int NOTEBOOK_PAGES = 300;             // about 385 KB each, so about 115 MB when full
+const int MODEL_THREADS = 4;                // best on an i5-13500H: it has 4 fast cores, and more threads wait for the slow ones
 const int MAX_ANSWER = 200;                 // tokens
 const int MAX_WAITING = 12;                 // STEP 15d: visitors in the queue. More are told to come back later
 const int MAX_QUESTION = 64 * 1024;         // STEP 15d: bytes. The model can read only about 2000 tokens anyway
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
     const int diskPages = argc > 3 ? atoi(argv[3]) : DISK_PAGES;
     const int ramPages = argc > 4 ? atoi(argv[4]) : NOTEBOOK_PAGES;
     const bool exact = argc > 5 && atoi(argv[5]) == 1;
-    int threads = max(4, min(8, (int)thread::hardware_concurrency() / 2));          // for the model
+    int threads = MODEL_THREADS;
     if (argc > 6) threads = max(1, atoi(argv[6]));         // to find the best number: bench.bat threads
     httplib::Server server;
     // STEP 15d: every visitor needs a thread while waiting. Some are left over, to tell the others "busy".
